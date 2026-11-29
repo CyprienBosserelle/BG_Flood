@@ -16,6 +16,7 @@
 //////////////////////////////////////////////////////////////////////////////////
 
 #include "WaveCPU.h"
+#include "WaveGroup.h"
 #include "WaveSource.h"
 
 
@@ -946,10 +947,11 @@ template __host__ __device__ double WaveJonswapN<double>(const WaveParam& XWaveP
  * - outgoing waves (propagation towards the outside): upwind flux from the interior cell (all types)
  * - incoming waves: type 0 (absorbing): no flux; type 1 (Neumann): flux of the interior action density (zero gradient);
  *   type 2 (JONSWAP): flux of the JONSWAP spectrum given by Hs, Tp, Dir, Dspr, gamma (tapered by bndfac)
+ *   type 3 (wave groups): flux of the action density Ngrp of the wave group envelope at this face (tapered by bndfac)
  * Faces of half-boundary blocks that are not on the boundary are left untouched.
  * woff is the offset of the bin in the batch work arrays (j*specstride for the j-th bin of the batch).
  */
-template <class T> __host__ __device__ void WavebndFaceCell(const Param& XParam, const WaveParam& XWaveParam, int isright, int istop, int ib, int tx, int ispec, int woff, int type, T Hs, T Tp, T Dir, T Dspr, T gamma, T m0n, T Dsumn, T bndfac, const BlockP<T>& XBlock, const WaveModel<T>& XWave)
+template <class T> __host__ __device__ void WavebndFaceCell(const Param& XParam, const WaveParam& XWaveParam, int isright, int istop, int ib, int tx, int ispec, int woff, int type, T Hs, T Tp, T Dir, T Dspr, T gamma, T m0n, T Dsumn, T Ngrp, T bndfac, const BlockP<T>& XBlock, const WaveModel<T>& XWave)
 {
 	int halowidth = XParam.halowidth;
 	int blkmemwidth = XParam.blkmemwidth;
@@ -1024,6 +1026,11 @@ template <class T> __host__ __device__ void WavebndFaceCell(const Param& XParam,
 				}
 				Nbnd = bndfac * WaveJonswapNbin(XWaveParam, XWave.spec, ispec, Hs, Tp, Dir, Dspr, gamma, m0n, Dsumn);
 			}
+			else if (type == 3)
+			{
+				// wave groups: action density of the envelope at this face (see WaveGroupUpdate)
+				Nbnd = bndfac * Ngrp;
+			}
 			F = c * Nbnd;
 		}
 		else
@@ -1041,8 +1048,8 @@ template <class T> __host__ __device__ void WavebndFaceCell(const Param& XParam,
 		XWave.work.Fx[i + woff] = F;
 	}
 }
-template __host__ __device__ void WavebndFaceCell<float>(const Param& XParam, const WaveParam& XWaveParam, int isright, int istop, int ib, int tx, int ispec, int woff, int type, float Hs, float Tp, float Dir, float Dspr, float gamma, float m0n, float Dsumn, float bndfac, const BlockP<float>& XBlock, const WaveModel<float>& XWave);
-template __host__ __device__ void WavebndFaceCell<double>(const Param& XParam, const WaveParam& XWaveParam, int isright, int istop, int ib, int tx, int ispec, int woff, int type, double Hs, double Tp, double Dir, double Dspr, double gamma, double m0n, double Dsumn, double bndfac, const BlockP<double>& XBlock, const WaveModel<double>& XWave);
+template __host__ __device__ void WavebndFaceCell<float>(const Param& XParam, const WaveParam& XWaveParam, int isright, int istop, int ib, int tx, int ispec, int woff, int type, float Hs, float Tp, float Dir, float Dspr, float gamma, float m0n, float Dsumn, float Ngrp, float bndfac, const BlockP<float>& XBlock, const WaveModel<float>& XWave);
+template __host__ __device__ void WavebndFaceCell<double>(const Param& XParam, const WaveParam& XWaveParam, int isright, int istop, int ib, int tx, int ispec, int woff, int type, double Hs, double Tp, double Dir, double Dspr, double gamma, double m0n, double Dsumn, double Ngrp, double bndfac, const BlockP<double>& XBlock, const WaveModel<double>& XWave);
 
 
 /**
@@ -1326,6 +1333,10 @@ template <class T> void WavebndFluxCPU(Param XParam, WaveParam XWaveParam, const
 		WaveBndValues(seg, time, XWaveParam.gammajsp, Hs, Tp, Dir, Dspr, gamma);
 	}
 	bool interpmaps = (seg.type == 2 && seg.on && !seg.uniform);
+	if (seg.type == 3)
+	{
+		WaveGroupUpdate(seg.grp, time);
+	}
 
 	// JONSWAP normalisation: once per call for a uniform segment, at each face for maps
 	T m0n = T(-1.0), Dsumn = T(-1.0);
@@ -1362,7 +1373,9 @@ template <class T> void WavebndFluxCPU(Param XParam, WaveParam XWaveParam, const
 				}
 				for (int j = 0; j < nbins; j++)
 				{
-					WavebndFaceCell(XParam, XWaveParam, side.isright, side.istop, ib, tx, ispec0 + j, j * XWaveParam.specstride, seg.type, T(Hs), T(Tp), T(Dir), T(Dspr), T(gamma), m0f, Dsumf, bndfac, XBlock, XWave);
+					int idir = (ispec0 + j) % XWaveParam.ndir;
+					T Ngrp = (seg.type == 3) ? T(side.Nbnd[(size_t(ibl) * XParam.blkwidth + tx) * XWaveParam.ndir + idir]) : T(0.0);
+					WavebndFaceCell(XParam, XWaveParam, side.isright, side.istop, ib, tx, ispec0 + j, j * XWaveParam.specstride, seg.type, T(Hs), T(Tp), T(Dir), T(Dspr), T(gamma), m0f, Dsumf, Ngrp, bndfac, XBlock, XWave);
 				}
 			}
 		}
@@ -1540,6 +1553,13 @@ template <class T> void WaveCPU(Param XParam, WaveParam XWaveParam, T dt, double
 	if (dobulk)
 	{
 		CalcWaveBulkCPU(XParam, XWaveParam, XModel, XWave);
+	}
+
+	//============================================
+	// Roller energy balance (wavemodel = 3), fed by the breaking dissipation, adds the roller stresses
+	if (dobulk && XWaveParam.roller)
+	{
+		WaveRollerCPU(XParam, XWaveParam, dt, XModel.blocks, XWave);
 	}
 
 	//============================================

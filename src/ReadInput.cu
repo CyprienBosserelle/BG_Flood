@@ -556,7 +556,7 @@ Param readparamstr(std::string line, Param param)
 
 			std::vector<std::string> SupportedVarNames = { "zb","zs","u","v","h","zso","uo","vo","ho","hmean","zsmean","umean","vmean","hUmean","Umean","hmax","zsmax","umax","vmax","hUmax","Umax","twet","dhdx","dhdy","dzsdx","dzsdy","dzbdx","dzbdy","dudx","dudy","dvdx","dvdy","Fhu","Fhv","Fqux","Fqvy","Fquy","Fqvx","Su","Sv","dh","dhu","dhv","cf","Patm","datmpdx","datmpdy","il","cl","hgw","hu","hv","hfu" ,"hfv","hau","hav","Fux","Fvx","Fuy","Fvy",
 				// Wave model outputs (bulk parameters, keep in sync with WaveOutputVarNames in WaveParam.h)
-				"Hs","Tm01","Tm02","Tmm10","Tp","Dir","Dp","Dspr","km","Urms","Qb","Dbr","Dfr","Dwc","Sxx","Sxy","Syy","Fwx","Fwy" };
+				"Hs","Tm01","Tm02","Tmm10","Tp","Dir","Dp","Dspr","km","Urms","Qb","Dbr","Dfr","Dwc","Sxx","Sxy","Syy","Fwx","Fwy","Er","Dr" };
 
 
 
@@ -1358,6 +1358,83 @@ WaveParam readparamstr(std::string line, WaveParam wparam)
 	///////////////////////////////////////////////////////
 	// Boundaries
 	//
+	paramvec = { "gammaroe", "gammaxb" };
+	parametervalue = findparameter(paramvec, line);
+	if (!parametervalue.empty())
+	{
+		wparam.gammaroe = std::stod(parametervalue);
+	}
+
+	paramvec = { "nroe", "nxb" };
+	parametervalue = findparameter(paramvec, line);
+	if (!parametervalue.empty())
+	{
+		wparam.nroe = std::stod(parametervalue);
+	}
+
+	paramvec = { "roller", "waveroller" };
+	parametervalue = findparameter(paramvec, line);
+	if (!parametervalue.empty())
+	{
+		wparam.roller = readparambool(parametervalue, wparam.roller);
+	}
+
+	paramvec = { "rollerbeta", "beta" };
+	parametervalue = findparameter(paramvec, line);
+	if (!parametervalue.empty())
+	{
+		wparam.rollerbeta = std::stod(parametervalue);
+	}
+
+	paramvec = { "wavetrep", "trep" };
+	parametervalue = findparameter(paramvec, line);
+	if (!parametervalue.empty())
+	{
+		wparam.wavetrep = std::stod(parametervalue);
+	}
+
+	paramvec = { "wavegrouptrec", "grouptrec" };
+	parametervalue = findparameter(paramvec, line);
+	if (!parametervalue.empty())
+	{
+		wparam.wavegrouptrec = std::stod(parametervalue);
+	}
+
+	paramvec = { "wavegroupflo", "groupflo" };
+	parametervalue = findparameter(paramvec, line);
+	if (!parametervalue.empty())
+	{
+		wparam.wavegroupflo = std::stod(parametervalue);
+	}
+
+	paramvec = { "wavegroupfhi", "groupfhi" };
+	parametervalue = findparameter(paramvec, line);
+	if (!parametervalue.empty())
+	{
+		wparam.wavegroupfhi = std::stod(parametervalue);
+	}
+
+	paramvec = { "waveseed", "randomseed" };
+	parametervalue = findparameter(paramvec, line);
+	if (!parametervalue.empty())
+	{
+		wparam.waveseed = std::stoi(parametervalue);
+	}
+
+	paramvec = { "wavedtbc", "dtbc" };
+	parametervalue = findparameter(paramvec, line);
+	if (!parametervalue.empty())
+	{
+		wparam.wavedtbc = std::stod(parametervalue);
+	}
+
+	paramvec = { "waveboundig", "boundig", "waveig" };
+	parametervalue = findparameter(paramvec, line);
+	if (!parametervalue.empty())
+	{
+		wparam.waveboundig = readparambool(parametervalue, wparam.waveboundig);
+	}
+
 	paramvec = { "waveaoibnd", "waveremainderbnd" };
 	parametervalue = findparameter(paramvec, line);
 	if (!parametervalue.empty())
@@ -2256,6 +2333,72 @@ void checkwaveparamsanity(Param& XParam, WaveParam& XWaveParam, Forcing<float>& 
 
 	log("Wave model is ON" + std::string(XParam.flowmodel ? " (coupled with the flow model)" : " (flow model is OFF)"));
 
+	if (XWaveParam.wavemodel < 1 || XWaveParam.wavemodel > 3)
+	{
+		log("WARNING: wavemodel must be 0 (off), 1 (implicit), 2 (explicit) or 3 (wave groups). wavemodel set to 1");
+		XWaveParam.wavemodel = 1;
+	}
+
+	// Defaults that depend on the engine
+	if (XWaveParam.breaking < 0)
+	{
+		XWaveParam.breaking = (XWaveParam.wavemodel == 3) ? 2 : 1;
+	}
+	if (XWaveParam.whitecapping < 0)
+	{
+		XWaveParam.whitecapping = (XWaveParam.wavemodel == 3) ? 0 : 1;
+	}
+	if (XWaveParam.wavemodel != 3)
+	{
+		XWaveParam.roller = false; // the roller is part of the wave group resolving model
+		XWaveParam.waveboundig = false;
+	}
+
+	//==============================
+	// Wave group resolving model: one representative frequency, every flow time step
+	if (XWaveParam.wavemodel == 3)
+	{
+		double Trep = XWaveParam.wavetrep;
+		if (Trep <= 0.0)
+		{
+			for (int iseg = 0; iseg < XForcing.wavebndseg.size(); iseg++)
+			{
+				const wavebndsegment& seg = XForcing.wavebndseg[iseg];
+				if (seg.type == 3 && seg.on && seg.uniform && seg.data.size() > 0)
+				{
+					// Tm-1,0 of the JONSWAP spectrum of the first record (frequency range of the wave components)
+					const WaveBndIn& b = seg.data[0];
+					double gam = b.gamma < 0.0 ? XWaveParam.gammajsp : b.gamma;
+					double fp = 1.0 / b.Tp, m0 = 0.0, mm1 = 0.0;
+					int nfi = 2000;
+					double f0 = XWaveParam.wavegroupflo * fp, f1 = XWaveParam.wavegroupfhi * fp, dfi = (f1 - f0) / nfi;
+					for (int n = 0; n < nfi; n++)
+					{
+						double f = f0 + (n + 0.5) * dfi;
+						double sj = (f <= fp) ? 0.07 : 0.09;
+						double E = pow(f, -5.0) * exp(-1.25 * pow(fp / f, 4.0)) * pow(gam, exp(-(f - fp) * (f - fp) / (2.0 * sj * sj * fp * fp)));
+						m0 += E * dfi;
+						mm1 += E / f * dfi;
+					}
+					Trep = mm1 / m0;
+					break;
+				}
+			}
+		}
+		if (Trep <= 0.0)
+		{
+			log("ERROR: wavemodel = 3 needs a wave group boundary (wavebndseg / waveleft ... of type 3) or a representative period (wavetrep)");
+			exit(1);
+		}
+		XWaveParam.wavetrep = Trep;
+		XWaveParam.nfreq = 1;
+		XWaveParam.fmin = 1.0 / Trep;
+		XWaveParam.fmax = XWaveParam.fmin;
+		XWaveParam.freqshift = false;
+		XWaveParam.dtcouple = 0.0;
+		log("Wave group resolving model: representative period Trep = " + std::to_string(Trep) + " s (Tm-1,0), " + std::to_string(XWaveParam.ndir) + " directional bins, roller " + std::string(XWaveParam.roller ? "on" : "off"));
+	}
+
 	///////////////////////////////////////////
 	// Spectral grid
 	///////////////////////////////////////////
@@ -2283,11 +2426,6 @@ void checkwaveparamsanity(Param& XParam, WaveParam& XWaveParam, Forcing<float>& 
 	XWaveParam.nspec = XWaveParam.nfreq * XWaveParam.ndir;
 	XWaveParam.dtheta = 2.0 * pi / double(XWaveParam.ndir);
 
-	if (XWaveParam.wavemodel != 1 && XWaveParam.wavemodel != 2)
-	{
-		log("WARNING: wavemodel must be 0 (off), 1 (implicit) or 2 (explicit). wavemodel set to 1");
-		XWaveParam.wavemodel = 1;
-	}
 
 	// Number of spectral bins propagated together (one batch / kernel launch)
 	// The implicit solver processes all the bins of a block at once
@@ -2418,10 +2556,19 @@ void checkwaveparamsanity(Param& XParam, WaveParam& XWaveParam, Forcing<float>& 
 	for (int iseg = 0; iseg < XForcing.wavebndseg.size(); iseg++)
 	{
 		wavebndsegment& seg = XForcing.wavebndseg[iseg];
-		if (seg.type < 0 || seg.type > 2)
+		if (seg.type < 0 || seg.type > 3)
 		{
-			log("ERROR: wave boundary segment " + std::to_string(iseg) + " (" + seg.polyfile + "): unknown type " + std::to_string(seg.type) + " (0: absorbing, 1: Neumann, 2: JONSWAP)");
+			log("ERROR: wave boundary segment " + std::to_string(iseg) + " (" + seg.polyfile + "): unknown type " + std::to_string(seg.type) + " (0: absorbing, 1: Neumann, 2: JONSWAP, 3: JONSWAP wave groups)");
 			exit(1);
+		}
+		if (seg.type == 3 && (XWaveParam.wavemodel != 3 || !seg.on || !seg.uniform))
+		{
+			log("ERROR: wave boundary segment " + std::to_string(iseg) + " (" + seg.polyfile + "): wave groups (type 3) need wavemodel = 3 and a text forcing file (time, Hs, Tp, Dir, Dspr[, gamma])");
+			exit(1);
+		}
+		if (XWaveParam.wavemodel == 3 && seg.type == 2)
+		{
+			log("WARNING: wave boundary segment " + std::to_string(iseg) + " (" + seg.polyfile + "): JONSWAP boundary (type 2) with the wave group model: no wave groups are generated there (use type 3)");
 		}
 		if (seg.type == 2 && !seg.on)
 		{

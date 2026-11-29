@@ -1184,6 +1184,17 @@ template <class T> void Initmaparray(Model<T>& XModel, WaveModel<T> XWave)
 	XModel.Outvarlongname["Fwy"] = "Wave force in y-direction";
 	XModel.Outvarstdname["Fwy"] = "wave_force_y";
 	XModel.Outvarunits["Fwy"] = "N/m2";
+
+	XModel.OutputVarMap["Er"] = XWave.roller.Er;
+	XModel.Outvarlongname["Er"] = "Roller energy";
+	XModel.Outvarstdname["Er"] = "wave_roller_energy";
+	XModel.Outvarunits["Er"] = "J/m2";
+
+	XModel.OutputVarMap["Dr"] = XWave.roller.Dr;
+	XModel.Outvarlongname["Dr"] = "Roller energy dissipation";
+	XModel.Outvarstdname["Dr"] = "wave_roller_dissipation";
+	XModel.Outvarunits["Dr"] = "W/m2";
+
 }
 template void Initmaparray<float>(Model<float>& XModel, WaveModel<float> XWave);
 template void Initmaparray<double>(Model<double>& XModel, WaveModel<double> XWave);

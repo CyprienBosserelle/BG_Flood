@@ -47,7 +47,7 @@ template <class T> __host__ __device__ void WaveSpecPropCell(const Param& XParam
 template <class T> __host__ __device__ void WaveJonswapNorm(const WaveParam& XWaveParam, const WaveSpecGridP<T>& XSpec, T Tp, T Dir, T Dspr, T gamma, T& m0, T& Dsum);
 template <class T> __host__ __device__ T WaveJonswapNbin(const WaveParam& XWaveParam, const WaveSpecGridP<T>& XSpec, int ispec, T Hs, T Tp, T Dir, T Dspr, T gamma, T m0, T Dsum);
 template <class T> __host__ __device__ T WaveJonswapN(const WaveParam& XWaveParam, const WaveSpecGridP<T>& XSpec, int ispec, T Hs, T Tp, T Dir, T Dspr, T gamma);
-template <class T> __host__ __device__ void WavebndFaceCell(const Param& XParam, const WaveParam& XWaveParam, int isright, int istop, int ib, int tx, int ispec, int woff, int type, T Hs, T Tp, T Dir, T Dspr, T gamma, T m0n, T Dsumn, T bndfac, const BlockP<T>& XBlock, const WaveModel<T>& XWave);
+template <class T> __host__ __device__ void WavebndFaceCell(const Param& XParam, const WaveParam& XWaveParam, int isright, int istop, int ib, int tx, int ispec, int woff, int type, T Hs, T Tp, T Dir, T Dspr, T gamma, T m0n, T Dsumn, T Ngrp, T bndfac, const BlockP<T>& XBlock, const WaveModel<T>& XWave);
 void WaveBndValues(const wavebndsegment& seg, double time, double gammadefault, double& Hs, double& Tp, double& Dir, double& Dspr, double& gamma);
 template <class T> __host__ __device__ void WaveUpdateCell(const WaveParam& XWaveParam, int i, T dt, T alpha, const WaveModel<T>& XWave);
 

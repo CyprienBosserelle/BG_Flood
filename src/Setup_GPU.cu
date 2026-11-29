@@ -453,6 +453,11 @@ template <class T> void CopytoGPU(int nblk, int blksize, WaveParam XWaveParam, W
 	CopytoGPU(nblk, blksize, XWave_cpu.force.Syy, XWave_gpu.force.Syy);
 	CopytoGPU(nblk, blksize, XWave_cpu.force.Fx, XWave_gpu.force.Fx);
 	CopytoGPU(nblk, blksize, XWave_cpu.force.Fy, XWave_gpu.force.Fy);
+	CopytoGPU(nblk, blksize, XWave_cpu.roller.Er, XWave_gpu.roller.Er);
+	CopytoGPU(nblk, blksize, XWave_cpu.roller.Dr, XWave_gpu.roller.Dr);
+	CopytoGPU(nblk, blksize, XWave_cpu.roller.Ern, XWave_gpu.roller.Ern);
+	CopytoGPU(nblk, blksize, XWave_cpu.roller.cx, XWave_gpu.roller.cx);
+	CopytoGPU(nblk, blksize, XWave_cpu.roller.cy, XWave_gpu.roller.cy);
 
 	// Medium (the kinematics and work arrays are recalculated on the GPU)
 	CopytoGPU(nblk, blksize, XWave_cpu.medium.h, XWave_gpu.medium.h);

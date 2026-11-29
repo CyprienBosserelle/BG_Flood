@@ -16,6 +16,7 @@
 //////////////////////////////////////////////////////////////////////////////////
 
 #include "WaveGPU.h"
+#include "WaveGroup.h"
 #include "WaveSource.h"
 
 
@@ -175,7 +176,9 @@ template <class T> __global__ void WavebndFluxGPU(Param XParam, WaveParam XWaveP
 		m0n = T(-1.0); // the JONSWAP normalisation is calculated for each face
 	}
 
-	WavebndFaceCell(XParam, XWaveParam, side.isright, side.istop, ib, tx, ispec0 + j, j * XWaveParam.specstride, type, Hs, Tp, Dir, Dspr, gamma, m0n, Dsumn, bndfac, XBlock, XWave);
+	int idir = (ispec0 + j) % XWaveParam.ndir;
+	T Ngrp = (type == 3) ? T(side.Nbnd_g[(ibl * XParam.blkwidth + tx) * XWaveParam.ndir + idir]) : T(0.0);
+	WavebndFaceCell(XParam, XWaveParam, side.isright, side.istop, ib, tx, ispec0 + j, j * XWaveParam.specstride, type, Hs, Tp, Dir, Dspr, gamma, m0n, Dsumn, Ngrp, bndfac, XBlock, XWave);
 }
 template __global__ void WavebndFluxGPU<float>(Param XParam, WaveParam XWaveParam, bndsegmentside side, int type, bool interpmaps, float Hs, float Tp, float Dir, float Dspr, float gamma, float m0n, float Dsumn, TexSetP texHs, TexSetP texTp, TexSetP texDir, TexSetP texDspr, float bndfac, int ispec0, BlockP<float> XBlock, WaveModel<float> XWave);
 template __global__ void WavebndFluxGPU<double>(Param XParam, WaveParam XWaveParam, bndsegmentside side, int type, bool interpmaps, double Hs, double Tp, double Dir, double Dspr, double gamma, double m0n, double Dsumn, TexSetP texHs, TexSetP texTp, TexSetP texDir, TexSetP texDspr, double bndfac, int ispec0, BlockP<double> XBlock, WaveModel<double> XWave);
@@ -192,6 +195,10 @@ template <class T> void WavebndFluxGPUseg(Param XParam, WaveParam XWaveParam, co
 		WaveBndValues(seg, time, XWaveParam.gammajsp, Hs, Tp, Dir, Dspr, gamma);
 	}
 	bool interpmaps = (seg.type == 2 && seg.on && !seg.uniform);
+	if (seg.type == 3)
+	{
+		WaveGroupUpdate(seg.grp, time); // also copies the boundary values to the GPU
+	}
 
 	// JONSWAP normalisation for a uniform segment (calculated once here on the host)
 	T m0n = T(-1.0), Dsumn = T(-1.0);
@@ -514,6 +521,11 @@ template <class T> void WaveGPU(Param XParam, WaveParam XWaveParam, T dt, double
 	if (dobulk)
 	{
 		CalcWaveBulkGPU <<< gridDim, blockDim, 0 >>> (XParam, XWaveParam, XModel.blocks, XModel.evolv, XModel.zb, XWave);
+		CUDA_CHECK(cudaDeviceSynchronize());
+		if (XWaveParam.roller)
+		{
+			WaveRollerGPU(XParam, XWaveParam, dt, XModel.blocks, XWave);
+		}
 		CUDA_CHECK(cudaDeviceSynchronize());
 	}
 

@@ -406,6 +406,10 @@ void AllocateCPU(int nblk, int blksize, WaveParam XWaveParam, WaveModel<T>& XWav
 	AllocateCPU(nblk, blksize, XWave.force.Sxx, XWave.force.Sxy, XWave.force.Syy, XWave.force.Fx);
 	AllocateCPU(nblk, blksize, XWave.force.Fy);
 
+	// Roller (wavemodel = 3)
+	AllocateCPU(nblk, blksize, XWave.roller.Er, XWave.roller.Dr, XWave.roller.Ern, XWave.roller.cx);
+	AllocateCPU(nblk, blksize, XWave.roller.cy);
+
 	// Time step arrays
 	AllocateCPU(nblk, blksize, XWave.time.dtmax);
 	AllocateCPU(nblk, blksize, XWave.time.arrmin);
@@ -420,7 +424,7 @@ void AllocateCPU(int nblk, int blksize, WaveParam XWaveParam, WaveModel<T>& XWav
 	AllocateCPU(nblk, blksize, XWave.medium.vwind);
 
 	// Propagation work arrays for a batch of nchunk bins (explicit solver only)
-	int nwork = (XWaveParam.wavemodel == 2) ? XWaveParam.nchunk : 1;
+	int nwork = (XWaveParam.wavemodel >= 2) ? XWaveParam.nchunk : 1;
 	AllocateCPU(nblk * nwork, blksize, XWave.work.dNdx);
 	AllocateCPU(nblk * nwork, blksize, XWave.work.dNdy);
 	AllocateCPU(nblk * nwork, blksize, XWave.work.Fx);
@@ -1055,6 +1059,10 @@ void AllocateGPU(int nblk, int blksize, WaveParam XWaveParam, WaveModel<T>& XWav
 	AllocateGPU(nblk, blksize, XWave.force.Sxx, XWave.force.Sxy, XWave.force.Syy, XWave.force.Fx);
 	AllocateGPU(nblk, blksize, XWave.force.Fy);
 
+	// Roller (wavemodel = 3)
+	AllocateGPU(nblk, blksize, XWave.roller.Er, XWave.roller.Dr, XWave.roller.Ern, XWave.roller.cx);
+	AllocateGPU(nblk, blksize, XWave.roller.cy);
+
 	// Time step arrays (used by the GPU time step reduction)
 	AllocateGPU(nblk, blksize, XWave.time.dtmax);
 	AllocateGPU(nblk, blksize, XWave.time.arrmin);
@@ -1069,7 +1077,7 @@ void AllocateGPU(int nblk, int blksize, WaveParam XWaveParam, WaveModel<T>& XWav
 	AllocateGPU(nblk, blksize, XWave.medium.vwind);
 
 	// Propagation work arrays for a batch of nchunk bins (explicit solver only)
-	int nwork = (XWaveParam.wavemodel == 2) ? XWaveParam.nchunk : 1;
+	int nwork = (XWaveParam.wavemodel >= 2) ? XWaveParam.nchunk : 1;
 	AllocateGPU(nblk * nwork, blksize, XWave.work.dNdx);
 	AllocateGPU(nblk * nwork, blksize, XWave.work.dNdy);
 	AllocateGPU(nblk * nwork, blksize, XWave.work.Fx);

@@ -52,7 +52,7 @@ template <class T> void InitWaveModel(Param XParam, WaveParam& XWaveParam, Forci
 	}
 
 	// 3 spectral arrays + 3 frequency arrays (k, cg, dsdd) + 4 batch work arrays + 34 2D arrays
-	double memMB = double(3 * nspecmem + (3 * size_t(XWaveParam.nfreq) + 4 * size_t(XWaveParam.wavemodel == 2 ? XWaveParam.nchunk : 1) + 38) * size_t(XWaveParam.specstride)) * sizeof(T) / 1024.0 / 1024.0;
+	double memMB = double(3 * nspecmem + (3 * size_t(XWaveParam.nfreq) + 4 * size_t(XWaveParam.wavemodel >= 2 ? XWaveParam.nchunk : 1) + 38) * size_t(XWaveParam.specstride)) * sizeof(T) / 1024.0 / 1024.0;
 	log("\tSpectral grid: " + std::to_string(XWaveParam.nfreq) + " frequencies x " + std::to_string(XWaveParam.ndir) + " directions; " + std::string(XWaveParam.wavemodel == 1 ? "implicit solver" : "explicit solver, " + std::to_string(XWaveParam.nchunk) + " bins propagated per batch") + "; Wave model memory: " + std::to_string(memMB) + " MB");
 	if (XWaveParam.staticmedium)
 	{
@@ -78,7 +78,7 @@ template <class T> void InitWaveModel(Param XParam, WaveParam& XWaveParam, Forci
 	for (int iseg = 0; iseg < XForcing.wavebndseg.size(); iseg++)
 	{
 		wavebndsegment& seg = XForcing.wavebndseg[iseg];
-		std::vector<std::string> typestr = { "absorbing", "Neumann", "JONSWAP" };
+		std::vector<std::string> typestr = { "absorbing", "Neumann", "JONSWAP", "JONSWAP wave groups" };
 		log("\tWave boundary segment " + std::to_string(iseg) + " (" + seg.polyfile + "): " + typestr[seg.type] + (seg.on ? (seg.uniform ? " (time series: " : " (maps: ") + seg.inputfile + ")" : std::string("")));
 	}
 
@@ -88,6 +88,10 @@ template <class T> void InitWaveModel(Param XParam, WaveParam& XWaveParam, Forci
 	{
 		InitWaveImplicit(XParam, XWaveParam, XForcing, XModel, XWave);
 	}
+
+	//==============================
+	// Wave group boundaries and bound infragravity waves on the flow boundaries (wavemodel = 3)
+	InitWaveGroups(XParam, XWaveParam, XForcing, XModel, XWave);
 
 	//==============================
 	// Initial conditions
@@ -227,6 +231,9 @@ template <class T> void SetupWaveGPU(Param XParam, WaveParam XWaveParam, Forcing
 		}
 	}
 
+	// Wave group boundary arrays (wavemodel = 3)
+	SetupWaveGroupsGPU(XParam, XWaveParam, XForcing);
+
 	Initmaparray(XModel_g, XWave_g);
 }
 template void SetupWaveGPU<float>(Param XParam, WaveParam XWaveParam, Forcing<float>& XForcing, Model<float>& XModel_g, WaveModel<float>& XWave, WaveModel<float>& XWave_g);
@@ -325,6 +332,7 @@ template <class T> void InitWaveConditions(Param XParam, WaveParam XWaveParam, M
 	std::vector<T*> arr2D = { XWave.bulk.Hs, XWave.bulk.Tm01, XWave.bulk.Tm02, XWave.bulk.Tp, XWave.bulk.Dir, XWave.bulk.Dspr, XWave.bulk.km, XWave.bulk.Urms, XWave.bulk.Qb, XWave.bulk.Tmm10, XWave.bulk.Dp,
 		XWave.dissip.Dbr, XWave.dissip.Dfr, XWave.dissip.Dwc,
 		XWave.force.Sxx, XWave.force.Sxy, XWave.force.Syy, XWave.force.Fx, XWave.force.Fy,
+		XWave.roller.Er, XWave.roller.Dr, XWave.roller.Ern, XWave.roller.cx, XWave.roller.cy,
 		XWave.time.dtmax, XWave.time.arrmin,
 		XWave.medium.h, XWave.medium.ho, XWave.medium.dhdt, XWave.medium.u, XWave.medium.v,
 		XWave.medium.dhdx, XWave.medium.dhdy, XWave.medium.dudx, XWave.medium.dudy, XWave.medium.dvdx, XWave.medium.dvdy,
@@ -334,7 +342,7 @@ template <class T> void InitWaveConditions(Param XParam, WaveParam XWaveParam, M
 		FillCPU(nblkmem, blksize, T(0.0), arr2D[ia]);
 	}
 	std::vector<T*> arrchunk = { XWave.work.dNdx, XWave.work.dNdy, XWave.work.Fx, XWave.work.Fy };
-	int nwork = (XWaveParam.wavemodel == 2) ? XWaveParam.nchunk : 1;
+	int nwork = (XWaveParam.wavemodel >= 2) ? XWaveParam.nchunk : 1;
 	for (int ia = 0; ia < arrchunk.size(); ia++)
 	{
 		FillCPU(nblkmem * nwork, blksize, T(0.0), arrchunk[ia]);

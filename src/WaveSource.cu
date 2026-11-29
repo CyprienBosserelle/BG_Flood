@@ -115,7 +115,7 @@ template <class T> __host__ __device__ void WaveSourceIntegrals(const Param& XPa
 	}
 
 	// Depth induced breaking (Battjes & Janssen 1978, SWAN approximation of Qb)
-	if (XWaveParam.breaking > 0 && m0 > T(0.0))
+	if (XWaveParam.breaking == 1 && m0 > T(0.0))
 	{
 		T Hmax = T(XWaveParam.gammabr) * sc.h;
 		T beta = sqrt(T(8.0) * m0) / Hmax;
@@ -139,6 +139,15 @@ template <class T> __host__ __device__ void WaveSourceIntegrals(const Param& XPa
 		sc.Qb = Qb;
 		T Dtot = T(0.25) * T(XWaveParam.alphabr) * Qb * (sc.sigm / T(2.0 * pi)) * Hmax * Hmax;
 		sc.Dbr = Dtot / m0;
+	}
+	else if (XWaveParam.breaking == 2 && m0 > T(0.0))
+	{
+		// Roelvink (1993) as in XBeach: Qb = 1 - exp(-(Hrms/Hmax)^n), D = 2 alpha Qb E / Trep
+		T Hmax = T(XWaveParam.gammaroe) * sc.h;
+		T Hrms = sqrt(T(8.0) * m0);
+		T Qb = T(1.0) - exp(-pow(Hrms / Hmax, T(XWaveParam.nroe)));
+		sc.Qb = Qb;
+		sc.Dbr = T(2.0) * T(XWaveParam.alphabr) * Qb * (sc.sigm / T(2.0 * pi));
 	}
 
 	// Bottom friction

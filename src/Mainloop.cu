@@ -351,7 +351,8 @@ template <class T> void WaveStep(Param XParam, WaveParam XWaveParam, Loop<T>& XL
 
 	for (int isub = 0; isub < nsub; isub++)
 	{
-		bool dobulk = bulkneeded && (isub == nsub - 1);
+		// the roller (wavemodel = 3) needs the breaking dissipation at every step
+		bool dobulk = (bulkneeded && (isub == nsub - 1)) || XWaveParam.roller;
 		if (XParam.GPUDEVICE >= 0)
 		{
 			WaveGPU(XParamW, XWaveParam, T(XWave.clock.dt), XWave.clock.totaltime, dobulk, XForcing, XModelW_g, XWave_g);

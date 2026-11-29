@@ -103,6 +103,9 @@ public:
 	float* qmean_g;
 };
 
+class WaveGroupGen; // wave group generator (WaveGroup.h)
+class WaveBoundIG; // bound infragravity wave on a flow boundary (WaveGroup.h)
+
 class bndsegmentside {
 public:
 	int nblk=0;
@@ -110,6 +113,11 @@ public:
 	int* blk_g;
 	float* qmean;
 	float* qmean_g;
+	// Wave group model (wavemodel = 3), one value per face (ibl*blkwidth + tx), host and device copies
+	float* zsig = nullptr; // flow boundary: bound infragravity water level added to the boundary water level
+	float* zsig_g = nullptr;
+	float* Nbnd = nullptr; // wave boundary: incoming action density of the wave groups, size (nblk*blkwidth*ndir)
+	float* Nbnd_g = nullptr;
 	int isright = 0;
 	int istop = 0;
 	// 8 digit binary where 1 is a mask and 0 is not a mask with the first digit represent the left bottom side the rest is clockwise (i.e.left-bot left-top, top-left, top-right, right-top, right-bot, bot-right, bot-left)
@@ -136,6 +144,8 @@ public:
 	
 	DynForcingP<float> WLmap;
 
+	WaveBoundIG* ig = nullptr; // bound infragravity wave added to the boundary water level (wavemodel = 3)
+
 	bndsegmentside left;
 	bndsegmentside right;
 	bndsegmentside top;
@@ -156,11 +166,13 @@ public:
 	std::string polyfile; // Polygon file or keyword ("left","right","top","bot","all","file")
 	bool on = false; // true if a forcing file is given
 	bool uniform = true; // true for a text (time series) file, false for a netcdf file
-	int type = 0; // 0: absorbing (no incoming waves) [Default]; 1: Neumann (zero gradient); 2: JONSWAP spectrum from the forcing file
+	int type = 0; // 0: absorbing (no incoming waves) [Default]; 1: Neumann (zero gradient); 2: JONSWAP spectrum from the forcing file; 3: JONSWAP wave groups (wavemodel = 3)
 
 	std::vector<WaveBndIn> data; // Uniform forcing (text file)
 
 	DynForcingP<float> Hs, Tp, Dir, Dspr; // Spatially varying forcing (netcdf file)
+
+	WaveGroupGen* grp = nullptr; // wave group generator (type 3)
 
 	int nblk = 0; //number of blocks where this bnd applies
 

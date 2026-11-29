@@ -138,6 +138,23 @@ struct WaveFlowForcingP
 };
 
 /**
+ * @brief Surface roller (wavemodel = 3, 2D arrays). The roller energy is fed by the wave breaking dissipation,
+ * advected with the phase speed in the mean wave direction and dissipated by Dr = 2 beta g Er / c (Reniers et al. 2004).
+ */
+template <class T>
+struct WaveRollerP
+{
+	/** Roller energy (J/m2) */
+	T* Er;
+	/** Roller energy dissipation (W/m2) */
+	T* Dr;
+	/** Work arrays: updated roller energy and roller advection velocities */
+	T* Ern;
+	T* cx;
+	T* cy;
+};
+
+/**
  * @brief Medium seen by the wave model (2D arrays): water depth, currents and their gradients.
  * Updated from the flow model every time the wave model is advanced (see WavePrep).
  * @tparam T Data type
@@ -289,6 +306,7 @@ struct WaveModel
 	WaveBulkP<T> bulk;
 	WaveDissipP<T> dissip;
 	WaveFlowForcingP<T> force;
+	WaveRollerP<T> roller;
 
 	// Time keeping
 	// time reuses the flow TimeP structure: time.dtmax (per cell maximum stable wave time step) and time.arrmin

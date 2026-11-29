@@ -33,7 +33,7 @@ class WaveParam {
 public:
 
 	//*Wave model switches
-	int wavemodel = 0; // Spectral wave model (0: off, flow only [Default], 1: implicit SWAN-like solver (four-sweep Gauss-Seidel, unconditionally stable) run every dtcouple seconds (loose coupling, e.g. every 10 min to 1 h of model time), 2: explicit solver run every flow time step or every dtcouple (tight coupling)). "wavemodel = true" is the same as 1. The flow model can be turned off using "flowmodel = false"
+	int wavemodel = 0; // Spectral wave model (0: off, flow only [Default], 1: implicit SWAN-like solver (four-sweep Gauss-Seidel, unconditionally stable) run every dtcouple seconds (loose coupling, e.g. every 10 min to 1 h of model time), 2: explicit solver run every flow time step or every dtcouple (tight coupling), 3: wave group resolving model (XBeach surfbeat like): explicit solver with a single representative period, run every flow time step, wave groups and bound infragravity waves generated at the boundary (wave boundary type 3) and a roller model). "wavemodel = true" is the same as 1. The flow model can be turned off using "flowmodel = false"
 	bool wavecurrent = true; // Include wave-current interaction (Doppler shift and current refraction) using the flow model velocities u,v
 	bool wavewaterlevel = true; // Use the flow model water depth (h) for wave propagation. If false the depth is calculated using zsinit (or 0.0) and zb
 	bool waveflowcoupling = true; // Feed the wave forces (radiation stress gradient) back to the flow model (only relevant when both models are running)
@@ -80,7 +80,7 @@ public:
 	bool lineargrowth = true; // Cavaleri & Malanotte-Rizzoli (1981) linear growth term (SWAN AGROW). On by default so that waves can grow from a calm sea (the exponential wind input is proportional to the existing energy)
 
 	// Whitecapping
-	int whitecapping = 1; // Whitecapping formulation (0: off, 1: Komen et al. 1984 [Default])
+	int whitecapping = -1; // Whitecapping formulation (0: off, 1: Komen et al. 1984). Default (-1): 1 for wavemodel 1 and 2, 0 for wavemodel 3
 	double cds = 2.36e-5; // Komen whitecapping rate coefficient (SWAN cds2)
 	double stpm = 3.02e-3; // Komen Pierson-Moskowitz steepness (SWAN stpm)
 	double powst = 2.0; // Komen power of steepness normalized with PM steepness (SWAN powst)
@@ -98,9 +98,11 @@ public:
 	double cutfr = 2.5; // LTA maximum frequency as a factor of the mean frequency (SWAN cutfr)
 
 	// Depth induced breaking
-	int breaking = 1; // Depth induced breaking formulation (0: off, 1: Battjes & Janssen (1978) [Default])
+	int breaking = -1; // Depth induced breaking formulation (0: off, 1: Battjes & Janssen (1978), 2: Roelvink (1993) for wave groups). Default (-1): 1 for wavemodel 1 and 2, 2 for wavemodel 3
 	double alphabr = 1.0; // Breaking dissipation proportionality coefficient (SWAN alpha)
-	double gammabr = 0.73; // Breaker index Hmax/d (SWAN gamma)
+	double gammabr = 0.73; // Breaker index Hmax/d (SWAN gamma) for breaking = 1
+	double gammaroe = 0.55; // Breaker index Hmax/d for the Roelvink (1993) breaking (breaking = 2, XBeach gamma, with H = Hrms)
+	double nroe = 10.0; // Power of the Roelvink (1993) breaking Qb = 1 - exp(-(Hrms/Hmax)^nroe) (XBeach n)
 
 	// Bottom friction
 	int wavefriction = 1; // Bottom friction formulation (0: off, 1: JONSWAP (Hasselmann et al. 1973) [Default], 2: Collins (1972))
@@ -111,6 +113,17 @@ public:
 	// Action density limiter
 	bool wavelimiter = true; // Limit the change of action density per time step / iteration when the wind input is active (SWAN/WW3 style limiter, Hersbach & Janssen 1999): |dN| <= limiterfac * Phillips level
 	double limiterfac = 0.1; // Fraction of the Phillips (PM) level used by the limiter (SWAN qb=0.1)
+
+	//*Wave groups and rollers (wavemodel = 3)
+	bool roller = true; // Roller energy balance (Svendsen 1984, as in XBeach): the breaking dissipation feeds the roller, which adds to the radiation stresses (wavemodel = 3 only)
+	double rollerbeta = 0.10; // Slope of the breaking wave front used for the roller dissipation (XBeach beta)
+	double wavetrep = 0.0; // Representative wave period (s) of the group resolving model. 0 (default): Tm-1,0 of the spectrum of the first wave group boundary (type 3)
+	double wavegrouptrec = 3600.0; // Duration (s) of the random wave group realisation at the boundary (the frequency resolution of the components is 1/wavegrouptrec, the time series repeats after this time)
+	double wavegroupflo = 0.5; // Lowest frequency of the wave components as a fraction of the peak frequency. It is also the highest frequency of the bound infragravity wave
+	double wavegroupfhi = 2.5; // Highest frequency of the wave components as a fraction of the peak frequency
+	int waveseed = 1; // Seed of the random phases and directions of the wave components (same seed: same wave groups)
+	double wavedtbc = 1.0; // Interval (s) between two evaluations of the wave group envelope at the boundary (linear interpolation in between). 0: every wave time step
+	bool waveboundig = true; // Add the bound infragravity wave to the flow boundary water level (flow boundaries of type 2 or 3, type 3 absorbing-generating recommended) along the wave group boundaries
 
 	//*Initial conditions
 	int waveinit = 0; // Wave initial condition (0: calm sea, N=0 [Default], 1: uniform parametric JONSWAP spectrum using Hsinit, Tpinit, Dirinit, Dsprinit)
@@ -131,14 +144,14 @@ public:
 /**
  * @brief List of the (2D) wave output variables that can be requested with the "outvars" keyword.
  * Hs: significant wave height; Tm01, Tm02: mean periods; Tmm10: energy period Tm-1,0; Tp: peak period; Dir: mean direction (nautical); Dp: peak direction;
- * Dspr: directional spreading; km: mean wave number; Urms: rms bottom orbital velocity; Qb: fraction of breaking waves;
+ * Dspr: directional spreading; km: mean wave number; Urms: rms bottom orbital velocity; Qb: fraction of breakers;
  * Dbr, Dfr, Dwc: dissipation by breaking, bottom friction and whitecapping; Sxx, Sxy, Syy: radiation stresses;
- * Fwx, Fwy: wave forces.
+ * Fwx, Fwy: wave forces; Er, Dr: roller energy and roller dissipation (wavemodel = 3).
  * Keep in sync with the supported output names in readparamstr (ReadInput.cu).
  */
 inline std::vector<std::string> WaveOutputVarNames()
 {
-	return { "Hs","Tm01","Tm02","Tmm10","Tp","Dir","Dp","Dspr","km","Urms","Qb","Dbr","Dfr","Dwc","Sxx","Sxy","Syy","Fwx","Fwy" };
+	return { "Hs","Tm01","Tm02","Tmm10","Tp","Dir","Dp","Dspr","km","Urms","Qb","Dbr","Dfr","Dwc","Sxx","Sxy","Syy","Fwx","Fwy","Er","Dr" };
 }
 
 
