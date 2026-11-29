@@ -365,7 +365,7 @@ void WaveBoundIGUpdate(WaveBoundIG* ig, double time)
 				zeta += std::real(Bf[m] * p);
 				p *= z;
 			}
-			ig->zh[s][f - ig->sideoff[s]] = float(zeta);
+			ig->zh[s][f - ig->sideoff[s]] = float(ig->fac * zeta);
 		}
 		int nf = ig->sideoff[s + 1] - ig->sideoff[s];
 		if (ig->gpu && nf > 0)
@@ -511,6 +511,12 @@ template <class T> void InitWaveGroups(Param XParam, WaveParam XWaveParam, Forci
 				AllocateCPU(std::max(nf, 1), 1, fsides[s]->zsig);
 				FillCPU(std::max(nf, 1), 1, 0.0f, fsides[s]->zsig);
 				ig->zh[s] = fsides[s]->zsig;
+			}
+			if (fseg.type == 3)
+			{
+				double sig = 2.0 * pi / XWaveParam.wavetrep;
+				double kr = WaveDispersion(sig, gen->h0, gen->g);
+				ig->fac = 1.0 + WaveGroupVelocity(sig, kr, gen->h0) / sqrt(gen->g * gen->h0);
 			}
 			fseg.ig = ig;
 			WaveBoundIGSetup(ig);

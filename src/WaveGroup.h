@@ -89,6 +89,10 @@ public:
 	float* zg[4] = { nullptr, nullptr, nullptr, nullptr };
 	std::vector<double> fx, fy;
 	std::vector<std::complex<double>> B; // nface*mmax
+	// Factor applied to the bound wave level: 1 for a Dirichlet flow boundary (type 2), 1 + cg/sqrt(g h) for an
+	// absorbing-generating boundary (type 3) so that the incoming flux is the flux of the bound wave (cg zeta) while
+	// the outgoing long waves are radiated: outgoing flux = sqrt(g h) (zs - zsbnd) - cg zeta
+	double fac = 1.0;
 	double tlast = -1.0e30;
 };
 
