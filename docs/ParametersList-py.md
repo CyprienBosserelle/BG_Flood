@@ -156,10 +156,11 @@ BG_flood user interface consists in a text file (`BG_param.txt` by default), ass
 |_Reference_|_Keys_|_default_|_Explanation_|
 |---|---|---|---|
 |nfreq| nfreq , wavenfreq , nfrequencies | 25|Number of (logarithmically distributed) frequency bins|
-|ndir| ndir , wavendir , ndirections | 36|Number of directional bins (full circle). 36 gives a 10 degree resolution|
+|ndir| ndir , wavendir , ndirections | 36|Number of directional bins (over the full circle or over the directional sector dirstart-dirend). 36 bins on the full circle give a 10 degree resolution|
 |fmin| fmin , wavefmin , flow_freq | 0.0418|Lowest discrete frequency in Hz (WW3 default 0.0418 Hz)|
 |fmax| fmax , wavefmax , fhigh_freq | 0.4117|Highest discrete frequency in Hz (WW3 default 0.0418*1.1^24 = 0.4117 Hz)|
-|dirstart| dirstart , wavedirstart | 0.0|Direction of the first directional bin (in degrees, nautical convention i.e. direction waves are coming from, clockwise from North)|
+|dirstart| dirstart , wavedirstart | 0.0|Full circle: direction of the first directional bin. Directional sector (dirend given): start of the sector. In degrees, nautical convention (direction waves are coming from, clockwise from North)|
+|dirend| dirend , wavedirend , dirstop | -1.0|End of the directional sector (degrees nautical). The sector goes clockwise from dirstart to dirend and is divided in ndir bins of width (dirend-dirstart)/ndir (SWAN CGRID SECTOR). Energy refracted out of the sector is lost. Negative (default): full circle|
 
 ### Time stepping
 |_Reference_|_Keys_|_default_|_Explanation_|

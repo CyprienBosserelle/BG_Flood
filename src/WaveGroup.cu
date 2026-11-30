@@ -143,6 +143,7 @@ static bool WaveGroupSetRecord(WaveGroupGen* gen, double time)
 	double thm = (270.0 - b.Dir) * pi / 180.0;
 	double sdir = b.Dspr * pi / 180.0;
 	double m0 = Hs * Hs / 16.0;
+	double Eout = 0.0, Etot = 0.0;
 	for (int i = 0; i < ncomp; i++)
 	{
 		double S = (Ssum > 0.0) ? gen->amp[i] * m0 / Ssum : 0.0;
@@ -169,6 +170,24 @@ static bool WaveGroupSetRecord(WaveGroupGen* gen, double time)
 			}
 		}
 		gen->bin[i] = best;
+
+		// directional sector: the components outside the sector are not in the model
+		if (wp.dirsector)
+		{
+			double lo = gen->theta[0] - 0.5 * wp.dtheta;
+			double off = fmod(th - lo, 2.0 * pi);
+			off = (off < 0.0) ? off + 2.0 * pi : off;
+			if (off > double(gen->ndir) * wp.dtheta)
+			{
+				Eout += gen->amp[i] * gen->amp[i];
+				gen->amp[i] = 0.0;
+			}
+		}
+		Etot += S * df;
+	}
+	if (Eout > 0.0)
+	{
+		log("WARNING: wave groups (wave boundary segment " + std::to_string(gen->iseg) + "): " + std::to_string(100.0 * 0.5 * Eout / std::max(Etot, 1.0e-30)) + "% of the wave energy is outside the directional sector and is ignored");
 	}
 
 	// Complex amplitude of the components at the boundary faces

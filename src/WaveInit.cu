@@ -248,7 +248,8 @@ template void SetupWaveGPU<double>(Param XParam, WaveParam XWaveParam, Forcing<f
  * If nfreq == 1 (monochromatic / single representative frequency) dsigma = 1.0 so that E(theta) = sigma*N(theta).
  *
  * Directions are stored in cartesian convention (direction of propagation, counter-clockwise from the x axis):
- * theta_j = theta_0 + j*dtheta where theta_0 is the cartesian equivalent of the nautical dirstart.
+ * theta_j = theta_0 + j*dtheta where theta_0 is the cartesian equivalent of the nautical dirstart (full circle) or of
+ * dirend plus half a bin (directional sector, see dirend).
  *
  * @tparam T Data type (float or double)
  * @param XWaveParam Wave model parameters
@@ -265,7 +266,13 @@ template <class T> void InitWaveSpecGrid(WaveParam XWaveParam, WaveSpecGridP<T>&
 		XSpec.dsigma[ifreq] = (XWaveParam.nfreq > 1) ? T(0.5 * twopi * f * (xfr - 1.0 / xfr)) : T(1.0);
 	}
 
+	// Full circle: the first bin is centred on dirstart. Sector: the bins are centred in the sector, the cartesian
+	// angle increases from the clockwise end of the sector (dirend) to its start (dirstart)
 	double theta0 = (270.0 - XWaveParam.dirstart) * pi / 180.0;
+	if (XWaveParam.dirsector)
+	{
+		theta0 = (270.0 - XWaveParam.dirend) * pi / 180.0 + 0.5 * XWaveParam.dtheta;
+	}
 	for (int idir = 0; idir < XWaveParam.ndir; idir++)
 	{
 		double th = theta0 + idir * XWaveParam.dtheta;

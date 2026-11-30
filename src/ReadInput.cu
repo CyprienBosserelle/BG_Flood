@@ -1108,6 +1108,13 @@ WaveParam readparamstr(std::string line, WaveParam wparam)
 		wparam.fmax = std::stod(parametervalue);
 	}
 
+	paramvec = { "dirend", "wavedirend", "dirstop" };
+	parametervalue = findparameter(paramvec, line);
+	if (!parametervalue.empty())
+	{
+		wparam.dirend = std::stod(parametervalue);
+	}
+
 	paramvec = { "dirstart", "wavedirstart" };
 	parametervalue = findparameter(paramvec, line);
 	if (!parametervalue.empty())
@@ -2425,6 +2432,21 @@ void checkwaveparamsanity(Param& XParam, WaveParam& XWaveParam, Forcing<float>& 
 
 	XWaveParam.nspec = XWaveParam.nfreq * XWaveParam.ndir;
 	XWaveParam.dtheta = 2.0 * pi / double(XWaveParam.ndir);
+	XWaveParam.dirsector = false;
+	if (XWaveParam.dirend >= 0.0)
+	{
+		double width = fmod(XWaveParam.dirend - XWaveParam.dirstart + 720.0, 360.0);
+		if (width < 1.0e-6)
+		{
+			log("WARNING: dirend = dirstart: full directional circle");
+		}
+		else
+		{
+			XWaveParam.dirsector = true;
+			XWaveParam.dtheta = width * pi / 180.0 / double(XWaveParam.ndir);
+			log("Directional sector: from " + std::to_string(XWaveParam.dirstart) + " to " + std::to_string(XWaveParam.dirend) + " deg (nautical, clockwise), " + std::to_string(XWaveParam.ndir) + " bins of " + std::to_string(width / XWaveParam.ndir) + " deg");
+		}
+	}
 
 
 	// Number of spectral bins propagated together (one batch / kernel launch)

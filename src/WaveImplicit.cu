@@ -74,13 +74,24 @@ template <class T> void InitWaveImplicit(Param XParam, WaveParam& XWaveParam, Fo
 		int d0 = 0;
 		if (n > 0 && n < nd)
 		{
+			int nstart = 0;
 			for (int d = 0; d < nd; d++)
 			{
-				if (inq[d] && !inq[(d - 1 + nd) % nd])
+				// start of a contiguous run of quadrant directions (no wrap around at the ends of a directional sector)
+				bool previn = XWaveParam.dirsector ? (d > 0 && inq[d - 1]) : inq[(d - 1 + nd) % nd];
+				if (inq[d] && !previn)
 				{
-					d0 = d;
-					break;
+					if (nstart == 0)
+					{
+						d0 = d;
+					}
+					nstart++;
 				}
+			}
+			if (nstart > 1)
+			{
+				log("ERROR: the directional sector covers the sweep quadrant " + std::to_string(s) + " of the implicit wave solver in 2 separate parts. Use a sector narrower than 270 degrees or the full circle");
+				exit(1);
 			}
 		}
 		XWaveParam.qstart[s] = d0;
@@ -428,9 +439,13 @@ template <class T> __host__ __device__ void WaveImplicitCell(const Param& XParam
 		}
 
 		// theta velocity of the quadrant directions and of the 2 directions just outside the quadrant
+		// (at the ends of a directional sector the missing direction takes the velocity of the edge direction)
+		const bool lowedge = XWaveParam.dirsector && (qs == 0);
+		const bool highedge = XWaveParam.dirsector && (qs + ql == nd);
 		for (int m = -1; m <= ql; m++)
 		{
-			int d = (qs + m + nd) % nd;
+			int mm = (m < 0 && lowedge) ? 0 : ((m == ql && highedge) ? ql - 1 : m);
+			int d = (qs + mm + nd) % nd;
 			T c = XWave.spec.costh[d], s = XWave.spec.sinth[d];
 			cth[m + 1] = dorefrac ? sdh * (s * dhdx - c * dhdy) + c * (s * dudx - c * dudy) + s * (s * dvdx - c * dvdy) : T(0.0);
 		}
@@ -534,6 +549,18 @@ template <class T> __host__ __device__ void WaveImplicitCell(const Param& XParam
 				T cfa = T(0.5) * (cth[m + 1] + cth[m + 2]);
 				T am = (cfa > T(0.0)) ? wth + T(0.5) * (T(1.0) - wth) : T(0.5) * (T(1.0) - wth);
 				T ap = T(1.0) - am;
+				if ((m < 0 && lowedge) || (m + 1 == ql && highedge))
+				{
+					// edge of the directional sector: outgoing flux only (upwind, no incoming energy)
+					bool outlow = (m < 0) && (cfa < T(0.0));
+					bool outhigh = (m >= 0) && (cfa > T(0.0));
+					if (!(outlow || outhigh))
+					{
+						continue;
+					}
+					am = (m >= 0) ? T(1.0) : T(0.0);
+					ap = T(1.0) - am;
+				}
 				// flux F = cfa*(am*N[m] + ap*N[m+1]) leaves m and enters m+1
 				if (m >= 0)
 				{

@@ -48,13 +48,15 @@ public:
 
 	//*Spectral grid
 	int nfreq = 25; // Number of (logarithmically distributed) frequency bins
-	int ndir = 36; // Number of directional bins (full circle). 36 gives a 10 degree resolution
+	int ndir = 36; // Number of directional bins (over the full circle or over the directional sector dirstart-dirend). 36 bins on the full circle give a 10 degree resolution
 	double fmin = 0.0418; // Lowest discrete frequency in Hz (WW3 default 0.0418 Hz)
 	double fmax = 0.4117; // Highest discrete frequency in Hz (WW3 default 0.0418*1.1^24 = 0.4117 Hz)
-	double dirstart = 0.0; // Direction of the first directional bin (in degrees, nautical convention i.e. direction waves are coming from, clockwise from North)
+	double dirstart = 0.0; // Full circle: direction of the first directional bin. Directional sector (dirend given): start of the sector. In degrees, nautical convention (direction waves are coming from, clockwise from North)
+	double dirend = -1.0; // End of the directional sector (degrees nautical). The sector goes clockwise from dirstart to dirend and is divided in ndir bins of width (dirend-dirstart)/ndir (SWAN CGRID SECTOR). Energy refracted out of the sector is lost. Negative (default): full circle
 	int nspec = 0; // Calculated in sanity check as nfreq*ndir (number of spectral bins)
 	double freqfactor = 1.1; // Calculated in sanity check as (fmax/fmin)^(1/(nfreq-1))
-	double dtheta = 0.0; // Calculated in sanity check as 2pi/ndir (in rad)
+	double dtheta = 0.0; // Calculated in sanity check as 2pi/ndir or sector width/ndir (in rad)
+	bool dirsector = false; // Calculated in sanity check: true if the directional grid is a sector (dirend given)
 	int specstride = 0; // Calculated when allocating memory: nblkmem*blksize i.e. the memory distance between 2 spectral bins in the action density array
 
 	//*Time stepping

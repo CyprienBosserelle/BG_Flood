@@ -697,7 +697,7 @@ template <class T> __host__ __device__ void WaveSpecPropCell(const Param& XParam
 	T* dN = XWave.adv.dN;
 
 	//============================================
-	// Refraction (theta space, periodic)
+	// Refraction (theta space, periodic on the full circle, outgoing fluxes only at the ends of a directional sector)
 	if (dorefrac)
 	{
 		T cthmax = ctmax * dth / dt;
@@ -716,7 +716,15 @@ template <class T> __host__ __device__ void WaveSpecPropCell(const Param& XParam
 			T c0 = XWave.spec.costh[0], s0 = XWave.spec.sinth[0];
 			T cth0 = sdh * (s0 * dhdx - c0 * dhdy) + c0 * (s0 * dudx - c0 * dudy) + s0 * (s0 * dvdx - c0 * dvdy);
 			T ctha = cth0;
-			for (int ia = 0; ia < nd; ia++)
+			const bool sector = XWaveParam.dirsector;
+			if (sector && cth0 < T(0.0))
+			{
+				// lower edge of the sector: outgoing flux only (the energy turned out of the sector is lost)
+				size_t s0_i = specloc(stride, base, i);
+				dN[s0_i] += WaveClip(cth0, cthmax) * N[s0_i] / dth;
+			}
+			const int nface = sector ? nd - 1 : nd;
+			for (int ia = 0; ia < nface; ia++)
 			{
 				int ib = (ia + 1) % nd;
 				int iam = (ia - 1 + nd) % nd;
@@ -734,12 +742,20 @@ template <class T> __host__ __device__ void WaveSpecPropCell(const Param& XParam
 				size_t sa_i = specloc(stride, base + ia, i);
 				size_t sb_i = specloc(stride, base + ib, i);
 
-				T G = WaveSpecFaceFlux(cf, N[sa_i], N[sb_i], N[specloc(stride, base + iam, i)], N[specloc(stride, base + ibp, i)], order2, theta, true, true);
+				bool slopea = !sector || ia > 0;
+				bool slopeb = !sector || ib < nd - 1;
+				T G = WaveSpecFaceFlux(cf, N[sa_i], N[sb_i], N[specloc(stride, base + iam, i)], N[specloc(stride, base + ibp, i)], order2, theta, slopea, slopeb);
 
 				dN[sa_i] -= G / dth;
 				dN[sb_i] += G / dth;
 
 				ctha = cthb;
+			}
+			if (sector && nd > 1 && ctha > T(0.0))
+			{
+				// upper edge of the sector: outgoing flux only
+				size_t sl_i = specloc(stride, base + nd - 1, i);
+				dN[sl_i] -= WaveClip(ctha, cthmax) * N[sl_i] / dth;
 			}
 		}
 	}
@@ -902,6 +918,13 @@ template <class T> __host__ __device__ void WaveJonswapNorm(const WaveParam& XWa
 	}
 	T thm, spow;
 	WaveJonswapShape(Dir, Dspr, thm, spow);
+	if (XWaveParam.dirsector)
+	{
+		// directional sector: normalised over the full circle (the energy outside the sector is not in the model)
+		// integral of cos^2s(theta/2) over the circle = 2 sqrt(pi) Gamma(s+1/2)/Gamma(s+1)
+		Dsum = T(2.0) * sqrt(T(pi)) * exp(lgamma(spow + T(0.5)) - lgamma(spow + T(1.0)));
+		return;
+	}
 	for (int jd = 0; jd < XWaveParam.ndir; jd++)
 	{
 		Dsum += pow(fabs(cos(T(0.5) * (XSpec.theta[jd] - thm))), T(2.0) * spow) * T(XWaveParam.dtheta);
