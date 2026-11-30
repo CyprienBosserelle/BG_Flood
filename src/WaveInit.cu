@@ -74,7 +74,7 @@ template <class T> void InitWaveModel(Param XParam, WaveParam& XWaveParam, Forci
 
 	//==============================
 	// Boundary blocks of each wave boundary segment (same function as for the flow boundaries)
-	Initsegbndblks(XParam, XForcing.wavebndseg, XModel.blocks, "Wave boundary segment");
+	Initsegbndblks(XParam, XForcing.wavebndseg, XModel.blocks, "Wave boundary segment", true);
 	for (int iseg = 0; iseg < XForcing.wavebndseg.size(); iseg++)
 	{
 		wavebndsegment& seg = XForcing.wavebndseg[iseg];

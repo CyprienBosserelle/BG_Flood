@@ -17,6 +17,7 @@
 
 
 #include "InitialConditions.h"
+#include <array>
 #include "Input.h"
 
 /**
@@ -1462,15 +1463,17 @@ template void Initoutzone<double>(Param& XParam, BlockP<double>& XBlock);
  * @param XBlock Block parameters
  * @param label Label used in the log
  */
-template <class T, class S> void Initsegbndblks(Param& XParam, std::vector<S>& segs, BlockP<T> XBlock, std::string label)
+template <class T, class S> void Initsegbndblks(Param& XParam, std::vector<S>& segs, BlockP<T> XBlock, std::string label, bool sideonly)
 {
-	//if(segs.size()>0)
-
+	// Owner segment of each side (0: left, 1: right, 2: top, 3: bot) of each boundary block.
+	// By default the whole block belongs to the last segment whose polygon contains it.
+	// With sideonly, a segment defined with a side keyword ("left", "right", "top", "bot") only claims that side of the
+	// blocks, so that e.g. the corner blocks of waveleft + wavetop segments keep their left side in the left segment.
 	std::vector<int> bndblks;
-	std::vector<int> bndsegment;
+	std::vector<std::array<int, 4>> owner;
+	const std::string sidename[4] = { "left", "right", "top", "bot" };
+
 	// 1. Find all the boundary blocks (block with themselves as neighbours)
-	
-	
 	for (int ibl = 0; ibl < XParam.nblk; ibl++)
 	{
 		int ib = XBlock.active[ibl];
@@ -1481,7 +1484,9 @@ template <class T, class S> void Initsegbndblks(Param& XParam, std::vector<S>& s
 			T dxlev = calcres(XParam.dx, XBlock.level[ib]);
 
 			bndblks.push_back(ib);
-			bndsegment.push_back(segs.size()-1); // i.e. by default the block doesn't belong to a segment so it belongs to collector (last) segemnt
+			// i.e. by default the block doesn't belong to a segment so it belongs to collector (last) segemnt
+			int last = int(segs.size()) - 1;
+			owner.push_back({ last, last, last, last });
 			//loop through all but the last bnd seg which is meant for block that are not in any segments
 			for (int s = 0; s < segs.size()-1; s++)
 			{
@@ -1489,19 +1494,30 @@ template <class T, class S> void Initsegbndblks(Param& XParam, std::vector<S>& s
 
 				if (inpoly)
 				{
-					bndsegment.back() = s;
+					for (int d = 0; d < 4; d++)
+					{
+						bool claim = true;
+						if (sideonly)
+						{
+							for (int e = 0; e < 4; e++)
+							{
+								if (segs[s].polyfile == sidename[e])
+								{
+									claim = (e == d);
+								}
+							}
+						}
+						if (claim)
+						{
+							owner.back()[d] = s;
+						}
+					}
 				}
 
 			}
-
-
-
 		}
-		
-
 	}
 
-	
 	for (int s = 0; s < segs.size(); s++)
 	{
 		int segcount = 0;
@@ -1509,104 +1525,84 @@ template <class T, class S> void Initsegbndblks(Param& XParam, std::vector<S>& s
 		int rightcount = 0;
 		int topcount = 0;
 		int botcount = 0;
-		
-		for (int ibl = 0; ibl < bndblks.size(); ibl++)
+
+		for (int pass = 0; pass < 2; pass++)
 		{
-			int ib = bndblks[ibl];
-			if (bndsegment[ibl] == s)
+			segcount = 0;
+			leftcount = 0;
+			rightcount = 0;
+			topcount = 0;
+			botcount = 0;
+			for (int ibl = 0; ibl < bndblks.size(); ibl++)
 			{
-				segcount++;
-
-				if ((XBlock.BotLeft[ib] == ib) || (XBlock.BotRight[ib] == ib))
+				int ib = bndblks[ibl];
+				const std::array<int, 4>& own = owner[ibl];
+				bool onbot = (XBlock.BotLeft[ib] == ib) || (XBlock.BotRight[ib] == ib);
+				bool ontop = (XBlock.TopLeft[ib] == ib) || (XBlock.TopRight[ib] == ib);
+				bool onleft = (XBlock.LeftBot[ib] == ib) || (XBlock.LeftTop[ib] == ib);
+				bool onright = (XBlock.RightBot[ib] == ib) || (XBlock.RightTop[ib] == ib);
+				bool any = false;
+				if (onbot && own[3] == s)
 				{
+					if (pass == 1) { segs[s].bot.blk[botcount] = ib; }
 					botcount++;
+					any = true;
 				}
-				if ((XBlock.TopLeft[ib] == ib) || (XBlock.TopRight[ib] == ib))
+				if (ontop && own[2] == s)
 				{
+					if (pass == 1) { segs[s].top.blk[topcount] = ib; }
 					topcount++;
+					any = true;
 				}
-				if ((XBlock.LeftBot[ib] == ib) || (XBlock.LeftTop[ib] == ib))
+				if (onleft && own[0] == s)
 				{
+					if (pass == 1) { segs[s].left.blk[leftcount] = ib; }
 					leftcount++;
+					any = true;
 				}
-				if ((XBlock.RightBot[ib] == ib) || (XBlock.RightTop[ib] == ib))
+				if (onright && own[1] == s)
 				{
+					if (pass == 1) { segs[s].right.blk[rightcount] = ib; }
 					rightcount++;
+					any = true;
 				}
-			}
-		}
-		segs[s].nblk = segcount;
-
-		log("\n" + label + " " + std::to_string(s) + " : " + segs[s].inputfile + " has " + std::to_string(segcount) + " blocks ");
-
-		segs[s].left.nblk = leftcount;
-		segs[s].right.nblk = rightcount;
-		segs[s].top.nblk = topcount;
-		segs[s].bot.nblk = botcount;
-
-		//allocate array
-		//ReallocArray(int nblk, int blksize, T * &zb)
-		ReallocArray(leftcount, 1, segs[s].left.blk);
-		ReallocArray(rightcount, 1, segs[s].right.blk);
-		ReallocArray(topcount, 1, segs[s].top.blk);
-		ReallocArray(botcount, 1, segs[s].bot.blk);
-
-		ReallocArray(leftcount, XParam.blkwidth, segs[s].left.qmean);
-		ReallocArray(rightcount, XParam.blkwidth, segs[s].right.qmean);
-		ReallocArray(topcount, XParam.blkwidth, segs[s].top.qmean);
-		ReallocArray(botcount, XParam.blkwidth, segs[s].bot.qmean);
-
-		FillCPU(leftcount, XParam.blkwidth, 0.0f, segs[s].left.qmean);
-		FillCPU(rightcount, XParam.blkwidth, 0.0f, segs[s].right.qmean);
-		FillCPU(topcount, XParam.blkwidth, 0.0f, segs[s].top.qmean);
-		FillCPU(botcount, XParam.blkwidth, 0.0f, segs[s].bot.qmean);
-
-		leftcount = 0;
-		rightcount = 0;
-		topcount = 0;
-		botcount = 0;
-
-		for (int ibl = 0; ibl < bndblks.size(); ibl++)
-		{
-			int ib = bndblks[ibl];
-
-			if (bndsegment[ibl] == s)
-			{
-				if ((XBlock.BotLeft[ib] == ib) || (XBlock.BotRight[ib] == ib))
-				{
-					segs[s].bot.blk[botcount] = ib;
-					botcount++;
-				}
-				if ((XBlock.TopLeft[ib] == ib) || (XBlock.TopRight[ib] == ib))
-				{
-					segs[s].top.blk[topcount] = ib;
-					topcount++;
-				}
-				if ((XBlock.LeftBot[ib] == ib) || (XBlock.LeftTop[ib] == ib))
-				{
-					segs[s].left.blk[leftcount] = ib;
-					leftcount++;
-				}
-				if ((XBlock.RightBot[ib] == ib) || (XBlock.RightTop[ib] == ib))
-				{
-					segs[s].right.blk[rightcount] = ib;
-					rightcount++;
-				}
-
+				segcount += any ? 1 : 0;
 			}
 
+			if (pass == 0)
+			{
+				segs[s].nblk = segcount;
+
+				log("\n" + label + " " + std::to_string(s) + " : " + segs[s].inputfile + " has " + std::to_string(segcount) + " blocks ");
+
+				segs[s].left.nblk = leftcount;
+				segs[s].right.nblk = rightcount;
+				segs[s].top.nblk = topcount;
+				segs[s].bot.nblk = botcount;
+
+				//allocate array
+				ReallocArray(leftcount, 1, segs[s].left.blk);
+				ReallocArray(rightcount, 1, segs[s].right.blk);
+				ReallocArray(topcount, 1, segs[s].top.blk);
+				ReallocArray(botcount, 1, segs[s].bot.blk);
+
+				ReallocArray(leftcount, XParam.blkwidth, segs[s].left.qmean);
+				ReallocArray(rightcount, XParam.blkwidth, segs[s].right.qmean);
+				ReallocArray(topcount, XParam.blkwidth, segs[s].top.qmean);
+				ReallocArray(botcount, XParam.blkwidth, segs[s].bot.qmean);
+
+				FillCPU(leftcount, XParam.blkwidth, 0.0f, segs[s].left.qmean);
+				FillCPU(rightcount, XParam.blkwidth, 0.0f, segs[s].right.qmean);
+				FillCPU(topcount, XParam.blkwidth, 0.0f, segs[s].top.qmean);
+				FillCPU(botcount, XParam.blkwidth, 0.0f, segs[s].bot.qmean);
+			}
 		}
-
-
-
 	}
-
-
 }
-template void Initsegbndblks<float, bndsegment>(Param& XParam, std::vector<bndsegment>& segs, BlockP<float> XBlock, std::string label);
-template void Initsegbndblks<double, bndsegment>(Param& XParam, std::vector<bndsegment>& segs, BlockP<double> XBlock, std::string label);
-template void Initsegbndblks<float, wavebndsegment>(Param& XParam, std::vector<wavebndsegment>& segs, BlockP<float> XBlock, std::string label);
-template void Initsegbndblks<double, wavebndsegment>(Param& XParam, std::vector<wavebndsegment>& segs, BlockP<double> XBlock, std::string label);
+template void Initsegbndblks<float, bndsegment>(Param& XParam, std::vector<bndsegment>& segs, BlockP<float> XBlock, std::string label, bool sideonly);
+template void Initsegbndblks<double, bndsegment>(Param& XParam, std::vector<bndsegment>& segs, BlockP<double> XBlock, std::string label, bool sideonly);
+template void Initsegbndblks<float, wavebndsegment>(Param& XParam, std::vector<wavebndsegment>& segs, BlockP<float> XBlock, std::string label, bool sideonly);
+template void Initsegbndblks<double, wavebndsegment>(Param& XParam, std::vector<wavebndsegment>& segs, BlockP<double> XBlock, std::string label, bool sideonly);
 
 /**
  * @brief Find the boundary blocks of each flow boundary segment (see Initsegbndblks).

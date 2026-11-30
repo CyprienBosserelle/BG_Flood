@@ -474,24 +474,52 @@ template <class T> __host__ __device__ void WaveImplicitCell(const Param& XParam
 				cf[2] = wetn[2] ? T(0.5) * (cyi + cgn[2] * s + vn[2]) : cyi; // bottom face (positive towards +y)
 				cf[3] = wetn[3] ? T(0.5) * (cyi + cgn[3] * s + vn[3]) : cyi; // top face
 
-				T Nn[4];
+				// inflow coefficient of each face (left, right, bottom, top)
+				T cin[4];
+				cin[0] = utils::max(cf[0], T(0.0));
+				cin[1] = T(-1.0) * utils::min(cf[1], T(0.0));
+				cin[2] = utils::max(cf[2], T(0.0));
+				cin[3] = T(-1.0) * utils::min(cf[3], T(0.0));
+
+				T outgeo = (utils::max(cf[1], T(0.0)) - utils::min(cf[0], T(0.0)) + utils::max(cf[3], T(0.0)) - utils::min(cf[2], T(0.0))) * invdelta;
+
+				// Neumann boundary faces (zero gradient: the incoming action density is the value of the cell itself) are
+				// solved implicitly (on the diagonal), unless the system would lose its diagonal dominance
+				T cneu = T(0.0);
 				for (int f = 0; f < 4; f++)
 				{
+					if (bnd[f] && btype[f] == 1)
+					{
+						cneu += cin[f] * invdelta;
+					}
+				}
+				bool neuimp = (invdt + outgeo - cneu) > T(0.01) * (invdt + outgeo);
+
+				T ingeo = T(0.0);
+				for (int f = 0; f < 4; f++)
+				{
+					T Nn;
 					if (bnd[f])
 					{
-						// boundary condition: 0 absorbing, 1 Neumann (latest interior value), 2 JONSWAP
-						Nn[f] = (btype[f] == 1) ? N[is] : ((btype[f] == 2) ? XWave.imp.Nbf[(size_t(slot[f]) * size_t(bw) + size_t(tx[f])) * size_t(nspec) + ispec] : T(0.0));
+						// boundary condition: 0 absorbing, 1 Neumann, 2 JONSWAP
+						if (btype[f] == 1)
+						{
+							Nn = neuimp ? T(0.0) : N[is];
+						}
+						else
+						{
+							Nn = (btype[f] == 2) ? XWave.imp.Nbf[(size_t(slot[f]) * size_t(bw) + size_t(tx[f])) * size_t(nspec) + ispec] : T(0.0);
+						}
 					}
 					else
 					{
-						Nn[f] = wetn[f] ? N[specloc(stride, ispec, inb[f])] : T(0.0);
+						Nn = wetn[f] ? N[specloc(stride, ispec, inb[f])] : T(0.0);
 					}
+					ingeo += cin[f] * Nn;
 				}
+				ingeo = ingeo * invdelta;
 
-				T outgeo = (utils::max(cf[1], T(0.0)) - utils::min(cf[0], T(0.0)) + utils::max(cf[3], T(0.0)) - utils::min(cf[2], T(0.0))) * invdelta;
-				T ingeo = (utils::max(cf[0], T(0.0)) * Nn[0] - utils::min(cf[1], T(0.0)) * Nn[1] + utils::max(cf[2], T(0.0)) * Nn[2] - utils::min(cf[3], T(0.0)) * Nn[3]) * invdelta;
-
-				Dg[m] = invdt + outgeo;
+				Dg[m] = invdt + outgeo - (neuimp ? cneu : T(0.0));
 				Rg[m] = invdt * No[is] + ingeo;
 				Lg[m] = T(0.0);
 				Ug[m] = T(0.0);
