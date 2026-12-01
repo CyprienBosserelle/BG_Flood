@@ -34,10 +34,7 @@ __host__ int memloc(const Param& XParam, int i, int j, int ib)
  * @param ib Block index
  * @return Linear memory index
  */
-__host__ __device__ int memloc(int halowidth, int blkmemwidth, int i, int j, int ib)
-{
-	return (i + halowidth) + (j + halowidth) * blkmemwidth + ib * (blkmemwidth* blkmemwidth);
-}
+// memloc(halowidth, blkmemwidth, i, j, ib) is defined inline in MemManagement.h
 
 /**
  * @brief Allocate memory for a single array on the CPU.

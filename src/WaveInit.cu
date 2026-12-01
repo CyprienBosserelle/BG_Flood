@@ -310,7 +310,7 @@ template <class T> void JonswapSpectrum(WaveParam XWaveParam, WaveSpecGridP<T> X
 	Nspec.assign(XWaveParam.nspec, T(0.0));
 	for (int ispec = 0; ispec < XWaveParam.nspec; ispec++)
 	{
-		Nspec[ispec] = WaveJonswapN(XWaveParam, XSpec, ispec, T(Hs), T(Tp), T(Dir), T(Dspr), T(gamma));
+		Nspec[ispec] = WaveJonswapN(XWaveParam.nfreq, XWaveParam.ndir, XWaveParam.dirsector, T(XWaveParam.dtheta), XSpec.sigma, XSpec.dsigma, XSpec.theta, ispec, T(Hs), T(Tp), T(Dir), T(Dspr), T(gamma));
 	}
 }
 template void JonswapSpectrum<float>(WaveParam XWaveParam, WaveSpecGridP<float> XSpec, double Hs, double Tp, double Dir, double Dspr, double gamma, std::vector<float>& Nspec);
@@ -382,7 +382,7 @@ template <class T> void InitWaveConditions(Param XParam, WaveParam XWaveParam, M
 				for (int ix = 0; ix < XParam.blkwidth; ix++)
 				{
 					int i = memloc(XParam.halowidth, XParam.blkmemwidth, ix, iy, ib);
-					T h = WaveDepth(XParam, XWaveParam, i, XModel.evolv, XModel.zb);
+					T h = WaveDepth(i, XWaveParam.wavewaterlevel, XParam.zsinit, XModel.evolv.h, XModel.zb);
 					if (h > T(XWaveParam.wavedepthmin))
 					{
 						for (int ispec = 0; ispec < nspec; ispec++)

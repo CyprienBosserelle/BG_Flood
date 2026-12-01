@@ -35,7 +35,12 @@ template <class T> __host__ void FillCPU(int nx, int ny, T fillval, T*& zb);
 
 int memloc(const Param& XParam, int i, int j, int ib);
 //__device__ int memloc(int halowidth, int blkmemwidth, int  blksize, int i, int j, int ib);
-__host__ __device__ int memloc(int halowidth, int blkmemwidth, int i, int j, int ib);
+// Defined in the header (inline) so that it is inlined in every kernel: with separate compilation (-rdc=true) a
+// function defined in another .cu file is a real function call on the GPU, even for one line of index arithmetic.
+__host__ __device__ inline int memloc(int halowidth, int blkmemwidth, int i, int j, int ib)
+{
+	return (i + halowidth) + (j + halowidth) * blkmemwidth + ib * (blkmemwidth * blkmemwidth);
+}
 
 template <class T> void AllocateGPU(int nblk, int blksize, Param XParam, Model<T>& XModel);
 template <class T> void AllocateGPU(int nblk, int blksize, WaveParam XWaveParam, WaveModel<T>& XWave);

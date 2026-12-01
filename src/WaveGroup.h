@@ -103,9 +103,9 @@ void WaveBoundIGUpdate(WaveBoundIG* ig, double time);
 double WaveBoundTransfer(double g, double h, double w1, double k1, double t1, double w2, double k2, double t2);
 
 // Roller energy balance (wavemodel = 3)
-template <class T> __host__ __device__ void WaveRollerVelCell(const Param& XParam, const WaveParam& XWaveParam, int ix, int iy, int ib, T dt, const BlockP<T>& XBlock, const WaveModel<T>& XWave);
-template <class T> __host__ __device__ void WaveRollerUpdateCell(const Param& XParam, const WaveParam& XWaveParam, int ix, int iy, int ib, T dt, const BlockP<T>& XBlock, const WaveModel<T>& XWave);
-template <class T> __host__ __device__ void WaveRollerStressCell(const Param& XParam, const WaveParam& XWaveParam, int i, const WaveModel<T>& XWave);
+template <class T> __host__ __device__ void WaveRollerVelCell(int ix, int iy, int ib, T dt, int halowidth, int blkmemwidth, int nspec, int ndir, int stride, T wavedepthmin, T delta, const T* sigma, const T* costh, const T* sinth, const T* N, const T* k, const T* h, const T* u, const T* v, T* cx, T* cy);
+template <class T> __host__ __device__ void WaveRollerUpdateCell(int ix, int iy, int ib, T dt, int halowidth, int blkmemwidth, int stride, T wavedepthmin, T delta, T g, T rollerbeta, const T* sigma, const T* k, const T* h, const T* Dbr, const T* Er, const T* cx, const T* cy, T* Ern, T* Dr);
+template <class T> __host__ __device__ void WaveRollerStressCell(int i, int nspec, int ndir, int stride, const T* costh, const T* sinth, const T* N, const T* Ern, T* Er, T* Sxx, T* Sxy, T* Syy);
 template <class T> void WaveRollerCPU(Param XParam, WaveParam XWaveParam, T dt, BlockP<T> XBlock, WaveModel<T> XWave);
 template <class T> void WaveRollerGPU(Param XParam, WaveParam XWaveParam, T dt, BlockP<T> XBlock, WaveModel<T> XWave);
 
