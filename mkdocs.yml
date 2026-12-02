@@ -70,6 +70,10 @@ nav:
       - 'New Gradient Method': 'modules/NewGradient.md'
       - 'Wet-dry fix': 'modules/Wetdryfix-Conservelevation.md'
       - 'How to make breaches': 'modules/Breaches.md'
+      - 'Wave models': 'modules/Waves.md'
+      - 'Spectral wave models': 'modules/WaveSpectral.md'
+      - 'Wave group model': 'modules/WaveGroups.md'
+      - 'Wave-flow coupling': 'modules/WaveCoupling.md'
   - References: 'References.md'
   #- Examples : 
   - Code sources:
