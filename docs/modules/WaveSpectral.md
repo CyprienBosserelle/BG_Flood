@@ -107,6 +107,21 @@ These cases are run as part of the inbuilt tests (`test = 20` and `test = 21`).
 | Battjes and Janssen breaking on a beach, Hs at 1.65 m depth | implicit | 1.097 m | 1.096 m (1D energy flux balance) |
 | Uniform wave field with Neumann lateral boundaries | both | max deviation < 0.001 m | 0 |
 
+## Shoaling and refraction
+The figures below are made with `tools/Validation/wave_shoaling_refraction.py`, which builds the cases (a planar slope from 20 m to 3 m depth, T = 8 s, narrow directional spreading), runs both engines and compares the steady state with linear wave theory:
+
+```
+python tools/Validation/wave_shoaling_refraction.py --bgflood ./BG_Flood --outdir figures
+```
+
+Shoaling at normal incidence: the wave height follows the conservation of the energy flux, $H/H_0 = \sqrt{c_{g0}/c_g}$ (both engines within 1.5 %).
+
+![Wave shoaling](../figure/Wave_shoaling.png)
+
+Refraction of waves arriving at 30 degrees: the direction follows Snell's law ($\sin\theta / c$ constant) and the wave height includes the refraction coefficient, $H/H_0 = \sqrt{c_{g0}\cos\theta_0 / (c_g \cos\theta)}$. The wave height is within 1.4 %. The model slightly under-refracts in the shallowest part of the slope (2 degrees at 4 m depth, with 5-degree directional bins).
+
+![Wave refraction](../figure/Wave_refraction.png)
+
 Other validations done during the development:
 * steady states of the implicit and explicit engines are the same
 * Doppler shift and refraction by currents
