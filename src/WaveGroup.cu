@@ -616,15 +616,15 @@ template <class T> __host__ __device__ inline T WaveRollerFaceFlux(T ca, T cb, T
 /**
  * @brief Mean wave direction (unit vector) of the action density in a cell.
  */
-template <class T> __host__ __device__ inline void WaveRollerDir(const WaveParam& XWaveParam, int i, const WaveModel<T>& XWave, T& ex, T& ey)
+template <class T> __host__ __device__ inline void WaveRollerDir(int i, int nspec, int ndir, int stride, const T* costh, const T* sinth, const T* N, T& ex, T& ey)
 {
 	T sx = T(0.0), sy = T(0.0);
-	for (int ispec = 0; ispec < XWaveParam.nspec; ispec++)
+	for (int ispec = 0; ispec < nspec; ispec++)
 	{
-		int idir = ispec % XWaveParam.ndir;
-		T N = XWave.action.N[specloc(XWaveParam.specstride, ispec, i)];
-		sx += N * XWave.spec.costh[idir];
-		sy += N * XWave.spec.sinth[idir];
+		int idir = ispec % ndir;
+		T Ns = N[specloc(stride, ispec, i)];
+		sx += Ns * costh[idir];
+		sy += Ns * sinth[idir];
 	}
 	T s = sqrt(sx * sx + sy * sy);
 	ex = (s > T(0.0)) ? sx / s : T(0.0);
@@ -635,88 +635,84 @@ template <class T> __host__ __device__ inline void WaveRollerDir(const WaveParam
  * @brief Roller advection velocity: phase speed in the mean wave direction plus the current.
  * The velocity is limited to the CFL condition of the first order upwind scheme (|cx| + |cy|) dt/dx <= 0.9.
  */
-template <class T> __host__ __device__ void WaveRollerVelCell(const Param& XParam, const WaveParam& XWaveParam, int ix, int iy, int ib, T dt, const BlockP<T>& XBlock, const WaveModel<T>& XWave)
+template <class T> __host__ __device__ void WaveRollerVelCell(int ix, int iy, int ib, T dt, int halowidth, int blkmemwidth, int nspec, int ndir, int stride, T wavedepthmin, T delta, const T* sigma, const T* costh, const T* sinth, const T* N, const T* k, const T* h, const T* u, const T* v, T* cx, T* cy)
 {
-	int i = memloc(XParam.halowidth, XParam.blkmemwidth, ix, iy, ib);
-	T cx = T(0.0), cy = T(0.0);
-	T k = XWave.kin.k[specloc(XWaveParam.specstride, 0, i)];
-	if (XWave.medium.h[i] > T(XWaveParam.wavedepthmin) && k > T(0.0))
+	int i = memloc(halowidth, blkmemwidth, ix, iy, ib);
+	T cxc = T(0.0), cyc = T(0.0);
+	T k0 = k[specloc(stride, 0, i)];
+	if (h[i] > wavedepthmin && k0 > T(0.0))
 	{
-		T c = XWave.spec.sigma[0] / k;
+		T c = sigma[0] / k0;
 		T ex, ey;
-		WaveRollerDir(XWaveParam, i, XWave, ex, ey);
-		cx = c * ex + XWave.medium.u[i];
-		cy = c * ey + XWave.medium.v[i];
-		T delta = calcres(T(XParam.dx), XBlock.level[ib]);
-		T cfl = (fabs(cx) + fabs(cy)) * dt / delta;
+		WaveRollerDir(i, nspec, ndir, stride, costh, sinth, N, ex, ey);
+		cxc = c * ex + u[i];
+		cyc = c * ey + v[i];
+		T cfl = (fabs(cxc) + fabs(cyc)) * dt / delta;
 		if (cfl > T(0.9))
 		{
-			cx = cx * T(0.9) / cfl;
-			cy = cy * T(0.9) / cfl;
+			cxc = cxc * T(0.9) / cfl;
+			cyc = cyc * T(0.9) / cfl;
 		}
 	}
-	XWave.roller.cx[i] = cx;
-	XWave.roller.cy[i] = cy;
+	cx[i] = cxc;
+	cy[i] = cyc;
 }
-template __host__ __device__ void WaveRollerVelCell<float>(const Param& XParam, const WaveParam& XWaveParam, int ix, int iy, int ib, float dt, const BlockP<float>& XBlock, const WaveModel<float>& XWave);
-template __host__ __device__ void WaveRollerVelCell<double>(const Param& XParam, const WaveParam& XWaveParam, int ix, int iy, int ib, double dt, const BlockP<double>& XBlock, const WaveModel<double>& XWave);
+template __host__ __device__ void WaveRollerVelCell<float>(int ix, int iy, int ib, float dt, int halowidth, int blkmemwidth, int nspec, int ndir, int stride, float wavedepthmin, float delta, const float* sigma, const float* costh, const float* sinth, const float* N, const float* k, const float* h, const float* u, const float* v, float* cx, float* cy);
+template __host__ __device__ void WaveRollerVelCell<double>(int ix, int iy, int ib, double dt, int halowidth, int blkmemwidth, int nspec, int ndir, int stride, double wavedepthmin, double delta, const double* sigma, const double* costh, const double* sinth, const double* N, const double* k, const double* h, const double* u, const double* v, double* cx, double* cy);
 
 /**
  * @brief Roller energy update (Reniers et al. 2004, XBeach):
  *    dEr/dt + d(cx Er)/dx + d(cy Er)/dy = Dw - Dr,   Dr = 2 beta g Er / c
  * Dw is the wave breaking dissipation. First order upwind advection, implicit dissipation.
  */
-template <class T> __host__ __device__ void WaveRollerUpdateCell(const Param& XParam, const WaveParam& XWaveParam, int ix, int iy, int ib, T dt, const BlockP<T>& XBlock, const WaveModel<T>& XWave)
+template <class T> __host__ __device__ void WaveRollerUpdateCell(int ix, int iy, int ib, T dt, int halowidth, int blkmemwidth, int stride, T wavedepthmin, T delta, T g, T rollerbeta, const T* sigma, const T* k, const T* h, const T* Dbr, const T* Er, const T* cx, const T* cy, T* Ern, T* Dr)
 {
-	int hw = XParam.halowidth, mw = XParam.blkmemwidth;
+	int hw = halowidth, mw = blkmemwidth;
 	int i = memloc(hw, mw, ix, iy, ib);
-	T k = XWave.kin.k[specloc(XWaveParam.specstride, 0, i)];
-	if (!(XWave.medium.h[i] > T(XWaveParam.wavedepthmin) && k > T(0.0)))
+	T k0 = k[specloc(stride, 0, i)];
+	if (!(h[i] > wavedepthmin && k0 > T(0.0)))
 	{
-		XWave.roller.Ern[i] = T(0.0);
-		XWave.roller.Dr[i] = T(0.0);
+		Ern[i] = T(0.0);
+		Dr[i] = T(0.0);
 		return;
 	}
 	int il = memloc(hw, mw, ix - 1, iy, ib);
 	int ir = memloc(hw, mw, ix + 1, iy, ib);
 	int ibo = memloc(hw, mw, ix, iy - 1, ib);
 	int it = memloc(hw, mw, ix, iy + 1, ib);
-	const T* E = XWave.roller.Er;
-	const T* cx = XWave.roller.cx;
-	const T* cy = XWave.roller.cy;
-	T delta = calcres(T(XParam.dx), XBlock.level[ib]);
+	const T* E = Er;
 	T div = (WaveRollerFaceFlux(cx[i], cx[ir], E[i], E[ir]) - WaveRollerFaceFlux(cx[il], cx[i], E[il], E[i])
 		+ WaveRollerFaceFlux(cy[i], cy[it], E[i], E[it]) - WaveRollerFaceFlux(cy[ibo], cy[i], E[ibo], E[i])) / delta;
 
-	T c = XWave.spec.sigma[0] / k;
-	T a = T(2.0) * T(XWaveParam.rollerbeta) * T(XParam.g) / c;
-	T Ern = (E[i] + dt * (XWave.dissip.Dbr[i] - div)) / (T(1.0) + dt * a);
-	Ern = utils::max(Ern, T(0.0));
-	XWave.roller.Ern[i] = Ern;
-	XWave.roller.Dr[i] = a * Ern;
+	T c = sigma[0] / k0;
+	T a = T(2.0) * rollerbeta * g / c;
+	T Ernc = (E[i] + dt * (Dbr[i] - div)) / (T(1.0) + dt * a);
+	Ernc = utils::max(Ernc, T(0.0));
+	Ern[i] = Ernc;
+	Dr[i] = a * Ernc;
 }
-template __host__ __device__ void WaveRollerUpdateCell<float>(const Param& XParam, const WaveParam& XWaveParam, int ix, int iy, int ib, float dt, const BlockP<float>& XBlock, const WaveModel<float>& XWave);
-template __host__ __device__ void WaveRollerUpdateCell<double>(const Param& XParam, const WaveParam& XWaveParam, int ix, int iy, int ib, double dt, const BlockP<double>& XBlock, const WaveModel<double>& XWave);
+template __host__ __device__ void WaveRollerUpdateCell<float>(int ix, int iy, int ib, float dt, int halowidth, int blkmemwidth, int stride, float wavedepthmin, float delta, float g, float rollerbeta, const float* sigma, const float* k, const float* h, const float* Dbr, const float* Er, const float* cx, const float* cy, float* Ern, float* Dr);
+template __host__ __device__ void WaveRollerUpdateCell<double>(int ix, int iy, int ib, double dt, int halowidth, int blkmemwidth, int stride, double wavedepthmin, double delta, double g, double rollerbeta, const double* sigma, const double* k, const double* h, const double* Dbr, const double* Er, const double* cx, const double* cy, double* Ern, double* Dr);
 
 /**
  * @brief Store the new roller energy and add the roller contribution to the radiation stresses:
  *    Sxx += Er cos^2, Sxy += Er cos sin, Syy += Er sin^2 (mean wave direction).
  */
-template <class T> __host__ __device__ void WaveRollerStressCell(const Param& XParam, const WaveParam& XWaveParam, int i, const WaveModel<T>& XWave)
+template <class T> __host__ __device__ void WaveRollerStressCell(int i, int nspec, int ndir, int stride, const T* costh, const T* sinth, const T* N, const T* Ern, T* Er, T* Sxx, T* Sxy, T* Syy)
 {
-	T Er = XWave.roller.Ern[i];
-	XWave.roller.Er[i] = Er;
-	if (Er > T(0.0))
+	T Erc = Ern[i];
+	Er[i] = Erc;
+	if (Erc > T(0.0))
 	{
 		T ex, ey;
-		WaveRollerDir(XWaveParam, i, XWave, ex, ey);
-		XWave.force.Sxx[i] += Er * ex * ex;
-		XWave.force.Sxy[i] += Er * ex * ey;
-		XWave.force.Syy[i] += Er * ey * ey;
+		WaveRollerDir(i, nspec, ndir, stride, costh, sinth, N, ex, ey);
+		Sxx[i] += Erc * ex * ex;
+		Sxy[i] += Erc * ex * ey;
+		Syy[i] += Erc * ey * ey;
 	}
 }
-template __host__ __device__ void WaveRollerStressCell<float>(const Param& XParam, const WaveParam& XWaveParam, int i, const WaveModel<float>& XWave);
-template __host__ __device__ void WaveRollerStressCell<double>(const Param& XParam, const WaveParam& XWaveParam, int i, const WaveModel<double>& XWave);
+template __host__ __device__ void WaveRollerStressCell<float>(int i, int nspec, int ndir, int stride, const float* costh, const float* sinth, const float* N, const float* Ern, float* Er, float* Sxx, float* Sxy, float* Syy);
+template __host__ __device__ void WaveRollerStressCell<double>(int i, int nspec, int ndir, int stride, const double* costh, const double* sinth, const double* N, const double* Ern, double* Er, double* Sxx, double* Sxy, double* Syy);
 
 
 /**
@@ -732,7 +728,7 @@ template <class T> void WaveRollerCPU(Param XParam, WaveParam XWaveParam, T dt, 
 		{
 			for (int ix = 0; ix < bw; ix++)
 			{
-				WaveRollerVelCell(XParam, XWaveParam, ix, iy, ib, dt, XBlock, XWave);
+				WaveRollerVelCell(ix, iy, ib, dt, XParam.halowidth, XParam.blkmemwidth, XWaveParam.nspec, XWaveParam.ndir, XWaveParam.specstride, T(XWaveParam.wavedepthmin), calcres(T(XParam.dx), XBlock.level[ib]), XWave.spec.sigma, XWave.spec.costh, XWave.spec.sinth, XWave.action.N, XWave.kin.k, XWave.medium.h, XWave.medium.u, XWave.medium.v, XWave.roller.cx, XWave.roller.cy);
 			}
 		}
 	}
@@ -746,7 +742,7 @@ template <class T> void WaveRollerCPU(Param XParam, WaveParam XWaveParam, T dt, 
 		{
 			for (int ix = 0; ix < bw; ix++)
 			{
-				WaveRollerUpdateCell(XParam, XWaveParam, ix, iy, ib, dt, XBlock, XWave);
+				WaveRollerUpdateCell(ix, iy, ib, dt, XParam.halowidth, XParam.blkmemwidth, XWaveParam.specstride, T(XWaveParam.wavedepthmin), calcres(T(XParam.dx), XBlock.level[ib]), T(XParam.g), T(XWaveParam.rollerbeta), XWave.spec.sigma, XWave.kin.k, XWave.medium.h, XWave.dissip.Dbr, XWave.roller.Er, XWave.roller.cx, XWave.roller.cy, XWave.roller.Ern, XWave.roller.Dr);
 			}
 		}
 	}
@@ -757,7 +753,7 @@ template <class T> void WaveRollerCPU(Param XParam, WaveParam XWaveParam, T dt, 
 		{
 			for (int ix = 0; ix < bw; ix++)
 			{
-				WaveRollerStressCell(XParam, XWaveParam, memloc(XParam.halowidth, XParam.blkmemwidth, ix, iy, ib), XWave);
+				WaveRollerStressCell(memloc(XParam.halowidth, XParam.blkmemwidth, ix, iy, ib), XWaveParam.nspec, XWaveParam.ndir, XWaveParam.specstride, XWave.spec.costh, XWave.spec.sinth, XWave.action.N, XWave.roller.Ern, XWave.roller.Er, XWave.force.Sxx, XWave.force.Sxy, XWave.force.Syy);
 			}
 		}
 	}
@@ -769,17 +765,17 @@ template void WaveRollerCPU<double>(Param XParam, WaveParam XWaveParam, double d
 template <class T> __global__ void WaveRollerVelGPU(Param XParam, WaveParam XWaveParam, T dt, BlockP<T> XBlock, WaveModel<T> XWave)
 {
 	int ib = XBlock.active[blockIdx.x];
-	WaveRollerVelCell(XParam, XWaveParam, int(threadIdx.x), int(threadIdx.y), ib, dt, XBlock, XWave);
+	WaveRollerVelCell(int(threadIdx.x), int(threadIdx.y), ib, dt, XParam.halowidth, XParam.blkmemwidth, XWaveParam.nspec, XWaveParam.ndir, XWaveParam.specstride, T(XWaveParam.wavedepthmin), calcres(T(XParam.dx), XBlock.level[ib]), XWave.spec.sigma, XWave.spec.costh, XWave.spec.sinth, XWave.action.N, XWave.kin.k, XWave.medium.h, XWave.medium.u, XWave.medium.v, XWave.roller.cx, XWave.roller.cy);
 }
 template <class T> __global__ void WaveRollerUpdateGPU(Param XParam, WaveParam XWaveParam, T dt, BlockP<T> XBlock, WaveModel<T> XWave)
 {
 	int ib = XBlock.active[blockIdx.x];
-	WaveRollerUpdateCell(XParam, XWaveParam, int(threadIdx.x), int(threadIdx.y), ib, dt, XBlock, XWave);
+	WaveRollerUpdateCell(int(threadIdx.x), int(threadIdx.y), ib, dt, XParam.halowidth, XParam.blkmemwidth, XWaveParam.specstride, T(XWaveParam.wavedepthmin), calcres(T(XParam.dx), XBlock.level[ib]), T(XParam.g), T(XWaveParam.rollerbeta), XWave.spec.sigma, XWave.kin.k, XWave.medium.h, XWave.dissip.Dbr, XWave.roller.Er, XWave.roller.cx, XWave.roller.cy, XWave.roller.Ern, XWave.roller.Dr);
 }
 template <class T> __global__ void WaveRollerStressGPU(Param XParam, WaveParam XWaveParam, BlockP<T> XBlock, WaveModel<T> XWave)
 {
 	int ib = XBlock.active[blockIdx.x];
-	WaveRollerStressCell(XParam, XWaveParam, memloc(XParam.halowidth, XParam.blkmemwidth, int(threadIdx.x), int(threadIdx.y), ib), XWave);
+	WaveRollerStressCell(memloc(XParam.halowidth, XParam.blkmemwidth, int(threadIdx.x), int(threadIdx.y), ib), XWaveParam.nspec, XWaveParam.ndir, XWaveParam.specstride, XWave.spec.costh, XWave.spec.sinth, XWave.action.N, XWave.roller.Ern, XWave.roller.Er, XWave.force.Sxx, XWave.force.Sxy, XWave.force.Syy);
 }
 
 /**

@@ -296,7 +296,7 @@ template <class T> void WaveStep(Param XParam, WaveParam XWaveParam, Loop<T>& XL
 			niter = WaveImplicitGPU(XParamW, XWaveParamS, tadv, tend, XForcing, XModelW_g, XWave_g, convpct);
 			dim3 blockDim(XParam.blkwidth, XParam.blkwidth, 1);
 			dim3 gridDim(XParam.nblk, 1, 1);
-			CalcWaveBulkGPU <<< gridDim, blockDim, 0 >>> (XParamW, XWaveParam, XModelW_g.blocks, XModelW_g.evolv, XModelW_g.zb, XWave_g);
+			CalcWaveBulkGPU <<< gridDim, blockDim, 0 >>> (XParamW, XWaveParam, WaveSrcCoefMake<T>(XParamW, XWaveParam), XModelW_g.blocks, XModelW_g.evolv, XModelW_g.zb, XWave_g);
 			CUDA_CHECK(cudaDeviceSynchronize());
 			if (XParam.flowmodel && XWaveParam.waveflowcoupling)
 			{
