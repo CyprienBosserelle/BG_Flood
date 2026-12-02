@@ -111,6 +111,23 @@ jobs:
           sed -i 's/test = 14/test = 15/' BG_param.txt
           ./BG_Flood
           ./BG_Flood BG_param_test15.txt
+      # Wave model tests (src/TestingWave.cu): each case runs on the CPU and on the GPU, and the GPU results are compared with the CPU results
+      - name: running test 20, Explicit wave model (wavemodel = 2), front speed, Neumann boundaries, shoaling
+        run: |
+          sed -i 's/test = 15/test = 20/' BG_param.txt
+          ./BG_Flood
+      - name: running test 21, Implicit wave model (wavemodel = 1), refraction, shoaling, Neumann boundaries, breaking
+        run: |
+          sed -i 's/test = 20/test = 21/' BG_param.txt
+          ./BG_Flood
+      - name: running test 22, Wave group model (wavemodel = 3), bound infragravity wave, wave group boundary, coupled run
+        run: |
+          sed -i 's/test = 21/test = 22/' BG_param.txt
+          ./BG_Flood
+      - name: running test 23, Wave forcing of the flow, wave set-up momentum balance
+        run: |
+          sed -i 's/test = 22/test = 23/' BG_param.txt
+          ./BG_Flood
        ##   var=$(ncdump -v h_P0 Test15_zoom2.nc)
        ## if: echo ${{ ${#var} == 7 }}
 

@@ -1,4 +1,5 @@
 ﻿#include "Boundary.h"
+#include "WaveGroup.h"
 
 
 /**
@@ -107,6 +108,12 @@ template void Flowbnd<double>(Param XParam, Loop<double>& XLoop, BlockP<double> 
  */
 template <class T> void FlowbndFlux(Param XParam, double totaltime, BlockP<T> XBlock, bndsegment bndseg, DynForcingP<float> Atmp, EvolvingP<T> XEv, FluxP<T> XFlux)
 {
+	// Bound infragravity wave along a wave group boundary (wavemodel = 3), copied to the GPU if needed
+	if (bndseg.ig != nullptr)
+	{
+		WaveBoundIGUpdate(bndseg.ig, totaltime);
+	}
+
 	dim3 blockDim(XParam.blkwidth, 1, 1);
 	dim3 gridDimBBNDLeft(bndseg.left.nblk, 1, 1);
 	dim3 gridDimBBNDRight(bndseg.right.nblk, 1, 1);
@@ -476,7 +483,10 @@ template <class T> __global__ void bndFluxGPUSide(Param XParam, bndsegmentside s
 	uninside = un[inside];
 	utinside = ut[inside];
 
-	T zsX = (zsbnd + zsatm - 0.5 * (zsi + zsinside)) * taper + 0.5 * (zsi + zsinside);
+	// bound infragravity wave of the wave groups (wavemodel = 3)
+	T zsig = (side.zsig_g != nullptr) ? T(side.zsig_g[iq]) : T(0.0);
+
+	T zsX = (zsbnd + zsig + zsatm - 0.5 * (zsi + zsinside)) * taper + 0.5 * (zsi + zsinside);
 
 	qmean = side.qmean_g[iq];
 
@@ -709,7 +719,10 @@ template <class T> void bndFluxGPUSideCPU(Param XParam, bndsegmentside side, Blo
 			uninside = un[inside];
 			utinside = ut[inside];
 
-			T zsX = (zsbnd + zsatm - 0.5 * (zsi + zsinside)) * taper + 0.5 * (zsi + zsinside);
+			// bound infragravity wave of the wave groups (wavemodel = 3)
+			T zsig = (side.zsig != nullptr) ? T(side.zsig[iq]) : T(0.0);
+
+			T zsX = (zsbnd + zsig + zsatm - 0.5 * (zsi + zsinside)) * taper + 0.5 * (zsi + zsinside);
 
 			qmean = side.qmean[iq];
 
