@@ -1,3 +1,4 @@
+#include <chrono>
 #include "Mainloop.h"
 
 
@@ -182,7 +183,7 @@ template <class T> void WaveUpdateWind(Param XParam, WaveParam XWaveParam, Forci
 		dim3 blockDim(XParam.blkwidth, XParam.blkwidth, 1);
 		dim3 gridDim(XParam.nblk, 1, 1);
 		WaveWindGPU <<< gridDim, blockDim, 0 >>> (XParam, XWaveParam, XForcing.UWind, XForcing.VWind, XModel_g.blocks, XWave_g);
-		CUDA_CHECK(cudaDeviceSynchronize());
+		CUDA_CHECK(cudaGetLastError());
 	}
 	else
 	{
@@ -290,14 +291,17 @@ template <class T> void WaveStep(Param XParam, WaveParam XWaveParam, Loop<T>& XL
 
 		double convpct = 0.0;
 		int niter;
+		auto tsolve0 = std::chrono::steady_clock::now();
+		double tsolve = 0.0; // wall time of the implicit solver (s); the convergence count copied back ends with the solver
 		if (XParam.GPUDEVICE >= 0)
 		{
 			Model<T> XModelW_g = WaveLightModel(XModel_g);
 			niter = WaveImplicitGPU(XParamW, XWaveParamS, tadv, tend, XForcing, XModelW_g, XWave_g, convpct);
+			tsolve = std::chrono::duration<double>(std::chrono::steady_clock::now() - tsolve0).count();
 			dim3 blockDim(XParam.blkwidth, XParam.blkwidth, 1);
 			dim3 gridDim(XParam.nblk, 1, 1);
 			CalcWaveBulkGPU <<< gridDim, blockDim, 0 >>> (XParamW, XWaveParam, WaveSrcCoefMake<T>(XParamW, XWaveParam), XModelW_g.blocks, XModelW_g.evolv, XModelW_g.zb, XWave_g);
-			CUDA_CHECK(cudaDeviceSynchronize());
+			CUDA_CHECK(cudaGetLastError());
 			if (XParam.flowmodel && XWaveParam.waveflowcoupling)
 			{
 				WaveForceGPU(XParamW, XWaveParam, XModelW_g.blocks, XWave_g);
@@ -307,6 +311,7 @@ template <class T> void WaveStep(Param XParam, WaveParam XWaveParam, Loop<T>& XL
 		{
 			Model<T> XModelW = WaveLightModel(XModel);
 			niter = WaveImplicitCPU(XParamW, XWaveParamS, tadv, tend, XForcing, XModelW, XWave, convpct);
+			tsolve = std::chrono::duration<double>(std::chrono::steady_clock::now() - tsolve0).count();
 			CalcWaveBulkCPU(XParamW, XWaveParam, XModelW, XWave);
 			if (XParam.flowmodel && XWaveParam.waveflowcoupling)
 			{
@@ -316,7 +321,7 @@ template <class T> void WaveStep(Param XParam, WaveParam XWaveParam, Loop<T>& XL
 		XWave.clock.dt = tadv;
 		XWave.clock.totaltime = tend;
 		XWave.clock.nstep++;
-		log("\nWave model (implicit, " + std::string(XWaveParamS.wavestationary ? "stationary" : "nonstationary") + std::string((XWaveParam.wavewarmstart && firstupdate) ? ", warm start" : "") + ") at t=" + std::to_string(tend) + " s: " + std::to_string(niter) + " iterations, " + std::to_string(convpct) + "% of the wet cells converged");
+		log("\nWave model (implicit, " + std::string(XWaveParamS.wavestationary ? "stationary" : "nonstationary") + std::string((XWaveParam.wavewarmstart && firstupdate) ? ", warm start" : "") + ") at t=" + std::to_string(tend) + " s: " + std::to_string(niter) + " iterations, " + std::to_string(convpct) + "% of the wet cells converged, solver wall time " + std::to_string(tsolve) + " s (" + std::to_string(tsolve / utils::max(niter, 1)) + " s per iteration)");
 		return;
 	}
 

@@ -189,7 +189,7 @@ template <class T> __host__ __device__ __forceinline__ T WaveGroupVelocity(T sig
  * @param zb Bed elevation
  * @return Water depth (m)
  */
-template <class T> __host__ __device__ __forceinline__ T WaveDepth(int i, bool wavewaterlevel, double zsinit, const T* evh, const T* zb)
+template <class T> __host__ __device__ __forceinline__ T WaveDepth(int i, bool wavewaterlevel, double zsinit, const T* __restrict__ evh, const T* __restrict__ zb)
 {
 	T h;
 	if (wavewaterlevel)
@@ -234,7 +234,7 @@ template <class T> __host__ __device__ __forceinline__ T WaveDepth(int i, bool w
  * @param Hs ... Urms Bulk parameter outputs (XWave.bulk)
  * @param Sxx, Sxy, Syy Radiation stress outputs (XWave.force)
  */
-template <class T> __host__ __device__ __forceinline__ void CalcWaveBulkCell(int i, T h, int nfreq, int ndir, int stride, T g, T rho, T dtheta, T wavedepthmin, const T* sigma, const T* dsigma, const T* costh, const T* sinth, const T* N, const T* k, const T* cg, T* Hs, T* Tm01, T* Tm02, T* Tp, T* Tmm10, T* Dp, T* Dir, T* Dspr, T* km, T* Urms, T* Sxx, T* Sxy, T* Syy)
+template <class T> __host__ __device__ __forceinline__ void CalcWaveBulkCell(int i, T h, int nfreq, int ndir, int stride, T g, T rho, T dtheta, T wavedepthmin, const T* __restrict__ sigma, const T* __restrict__ dsigma, const T* __restrict__ costh, const T* __restrict__ sinth, const T* __restrict__ N, const T* __restrict__ k, const T* __restrict__ cg, T* __restrict__ Hs, T* __restrict__ Tm01, T* __restrict__ Tm02, T* __restrict__ Tp, T* __restrict__ Tmm10, T* __restrict__ Dp, T* __restrict__ Dir, T* __restrict__ Dspr, T* __restrict__ km, T* __restrict__ Urms, T* __restrict__ Sxx, T* __restrict__ Sxy, T* __restrict__ Syy)
 {
 	const T dth = dtheta;
 	const T twopi = T(2.0 * pi);
@@ -355,7 +355,7 @@ template <class T> __host__ __device__ __forceinline__ void CalcWaveBulkCell(int
  * @tparam T Data type (float or double)
  * @return Time step (s). Huge value for dry cells
  */
-template <class T> __host__ __device__ __forceinline__ T CalcWavedtCell(int i, int level, T h, T delta0, T g, T wavedepthmin, T waveCFL, bool wavecurrent, const T* evu, const T* evv, const T* sigma)
+template <class T> __host__ __device__ __forceinline__ T CalcWavedtCell(int i, int level, T h, T delta0, T g, T wavedepthmin, T waveCFL, bool wavecurrent, const T* __restrict__ evu, const T* __restrict__ evv, const T* __restrict__ sigma)
 {
 	T dt = T(1.0e30); // "infinite" time step for dry cells (fits in float)
 
@@ -378,7 +378,7 @@ template <class T> __host__ __device__ __forceinline__ T CalcWavedtCell(int i, i
  *
  * @param invtadv 1/(time since the last update) used to calculate dh/dt (0 for no time variation)
  */
-template <class T> __host__ __device__ __forceinline__ void WaveMediumCell(int i, T invtadv, bool wavewaterlevel, double zsinit, T wavedepthmin, bool wavecurrent, const T* evh, const T* evu, const T* evv, const T* zb, T* h, T* ho, T* dhdt, T* u, T* v)
+template <class T> __host__ __device__ __forceinline__ void WaveMediumCell(int i, T invtadv, bool wavewaterlevel, double zsinit, T wavedepthmin, bool wavecurrent, const T* __restrict__ evh, const T* __restrict__ evu, const T* __restrict__ evv, const T* __restrict__ zb, T* __restrict__ h, T* __restrict__ ho, T* __restrict__ dhdt, T* __restrict__ u, T* __restrict__ v)
 {
 	T hc = WaveDepth(i, wavewaterlevel, zsinit, evh, zb);
 	bool wet = hc > wavedepthmin;
@@ -395,7 +395,7 @@ template <class T> __host__ __device__ __forceinline__ void WaveMediumCell(int i
  * @brief Wave number, group velocity and dsigma/dh of each frequency in one cell (from the wave depth medium.h).
  * These are only recalculated when the medium changes (see WavePrep).
  */
-template <class T> __host__ __device__ __forceinline__ void WaveKinCell(int i, int nfreq, int stride, T g, const T* h, const T* sigma, T* k, T* cg, T* dsdd)
+template <class T> __host__ __device__ __forceinline__ void WaveKinCell(int i, int nfreq, int stride, T g, const T* __restrict__ h, const T* __restrict__ sigma, T* __restrict__ k, T* __restrict__ cg, T* __restrict__ dsdd)
 {
 	T hc = h[i];
 	for (int ifreq = 0; ifreq < nfreq; ifreq++)
@@ -443,7 +443,7 @@ template <class T> __host__ __device__ __forceinline__ T WaveUpwindFaceFlux(T cm
  * @brief Action density flux through the left face of cell (ix,iy) of block ib for spectral bin ispec.
  * ix goes from 0 to blkwidth (the face at ix=blkwidth is the right face of the block, stored in the right halo).
  */
-template <class T> __host__ __device__ __forceinline__ void WaveFluxXCell(int ix, int iy, int ib, int ispec, int woff, int halowidth, int blkmemwidth, int ndir, int stride, int wavesolver, T wavedepthmin, T delta, const T* costh, const T* h, const T* u, const T* cg, const T* N, const T* dNdx, T* Fx)
+template <class T> __host__ __device__ __forceinline__ T WaveFluxXFace(int ix, int iy, int ib, int ispec, int woff, int halowidth, int blkmemwidth, int ndir, int stride, int wavesolver, T wavedepthmin, T delta, const T* __restrict__ costh, const T* __restrict__ h, const T* __restrict__ u, const T* __restrict__ cg, const T* __restrict__ N, const T* __restrict__ dNdx)
 {
 	int ifreq = ispec / ndir;
 	int idir = ispec - ifreq * ndir;
@@ -470,7 +470,16 @@ template <class T> __host__ __device__ __forceinline__ void WaveFluxXCell(int ix
 		sp = T(0.5) * delta * dNdx[i + woff];
 	}
 
-	Fx[i + woff] = WaveUpwindFaceFlux(cm, cp, Nm, Np, sm, sp, wetm, wetp);
+	return WaveUpwindFaceFlux(cm, cp, Nm, Np, sm, sp, wetm, wetp);
+}
+
+
+/**
+ * @brief Store the flux through the left face of cell (ix,iy) of block ib in Fx (see WaveFluxXFace).
+ */
+template <class T> __host__ __device__ __forceinline__ void WaveFluxXCell(int ix, int iy, int ib, int ispec, int woff, int halowidth, int blkmemwidth, int ndir, int stride, int wavesolver, T wavedepthmin, T delta, const T* __restrict__ costh, const T* __restrict__ h, const T* __restrict__ u, const T* __restrict__ cg, const T* __restrict__ N, const T* __restrict__ dNdx, T* __restrict__ Fx)
+{
+	Fx[memloc(halowidth, blkmemwidth, ix, iy, ib) + woff] = WaveFluxXFace(ix, iy, ib, ispec, woff, halowidth, blkmemwidth, ndir, stride, wavesolver, wavedepthmin, delta, costh, h, u, cg, N, dNdx);
 }
 
 
@@ -478,7 +487,7 @@ template <class T> __host__ __device__ __forceinline__ void WaveFluxXCell(int ix
  * @brief Action density flux through the bottom face of cell (ix,iy) of block ib for spectral bin ispec.
  * iy goes from 0 to blkwidth (the face at iy=blkwidth is the top face of the block, stored in the top halo).
  */
-template <class T> __host__ __device__ __forceinline__ void WaveFluxYCell(int ix, int iy, int ib, int ispec, int woff, int halowidth, int blkmemwidth, int ndir, int stride, int wavesolver, T wavedepthmin, T delta, const T* sinth, const T* h, const T* v, const T* cg, const T* N, const T* dNdy, T* Fy)
+template <class T> __host__ __device__ __forceinline__ T WaveFluxYFace(int ix, int iy, int ib, int ispec, int woff, int halowidth, int blkmemwidth, int ndir, int stride, int wavesolver, T wavedepthmin, T delta, const T* __restrict__ sinth, const T* __restrict__ h, const T* __restrict__ v, const T* __restrict__ cg, const T* __restrict__ N, const T* __restrict__ dNdy)
 {
 	int ifreq = ispec / ndir;
 	int idir = ispec - ifreq * ndir;
@@ -505,21 +514,41 @@ template <class T> __host__ __device__ __forceinline__ void WaveFluxYCell(int ix
 		sp = T(0.5) * delta * dNdy[i + woff];
 	}
 
-	Fy[i + woff] = WaveUpwindFaceFlux(cm, cp, Nm, Np, sm, sp, wetm, wetp);
+	return WaveUpwindFaceFlux(cm, cp, Nm, Np, sm, sp, wetm, wetp);
 }
 
 
 /**
- * @brief Add the divergence of the geographic fluxes of spectral bin ispec to the tendency dN (interior cell).
- * Same convention as updateEVCPU for the flow: dN = -(Fx[right] - Fx[i] + Fy[top] - Fy[i]) / delta.
+ * @brief Store the flux through the bottom face of cell (ix,iy) of block ib in Fy (see WaveFluxYFace).
  */
-template <class T> __host__ __device__ __forceinline__ void WaveGeoDivCell(int ix, int iy, int ib, int ispec, int woff, int halowidth, int blkmemwidth, int stride, T delta, const T* Fx, const T* Fy, T* dN)
+template <class T> __host__ __device__ __forceinline__ void WaveFluxYCell(int ix, int iy, int ib, int ispec, int woff, int halowidth, int blkmemwidth, int ndir, int stride, int wavesolver, T wavedepthmin, T delta, const T* __restrict__ sinth, const T* __restrict__ h, const T* __restrict__ v, const T* __restrict__ cg, const T* __restrict__ N, const T* __restrict__ dNdy, T* __restrict__ Fy)
+{
+	Fy[memloc(halowidth, blkmemwidth, ix, iy, ib) + woff] = WaveFluxYFace(ix, iy, ib, ispec, woff, halowidth, blkmemwidth, ndir, stride, wavesolver, wavedepthmin, delta, sinth, h, v, cg, N, dNdy);
+}
+
+
+/**
+ * @brief Tendency of one cell from the divergence of its four face fluxes: -(Fxr - Fxl + Fyt - Fyb) / delta.
+ * Written as 0 - (...) so the result is bit-identical to the former "dN = 0; dN -= (...)".
+ */
+template <class T> __host__ __device__ __forceinline__ T WaveGeoDiv(T Fxl, T Fxr, T Fyb, T Fyt, T delta)
+{
+	return T(0.0) - (Fxr - Fxl + Fyt - Fyb) / delta;
+}
+
+/**
+ * @brief Set the tendency dN of spectral bin ispec to the divergence of its geographic fluxes (interior cell).
+ * Same convention as updateEVCPU for the flow: dN = -(Fx[right] - Fx[i] + Fy[top] - Fy[i]) / delta.
+ * This is the first term written to dN at each stage (it replaces the former reset of dN to zero); the
+ * spectral propagation then adds its terms.
+ */
+template <class T> __host__ __device__ __forceinline__ void WaveGeoDivCell(int ix, int iy, int ib, int ispec, int woff, int halowidth, int blkmemwidth, int stride, T delta, const T* __restrict__ Fx, const T* __restrict__ Fy, T* __restrict__ dN)
 {
 	int i = memloc(halowidth, blkmemwidth, ix, iy, ib);
 	int iright = memloc(halowidth, blkmemwidth, ix + 1, iy, ib);
 	int itop = memloc(halowidth, blkmemwidth, ix, iy + 1, ib);
 
-	dN[specloc(stride, ispec, i)] -= (Fx[iright + woff] - Fx[i + woff] + Fy[itop + woff] - Fy[i + woff]) / delta;
+	dN[specloc(stride, ispec, i)] = WaveGeoDiv(Fx[i + woff], Fx[iright + woff], Fy[i + woff], Fy[itop + woff], delta);
 }
 
 
@@ -575,7 +604,7 @@ template <class T> __host__ __device__ __forceinline__ T WaveClip(T c, T cmax)
  *
  * @param dt Time step of the (stage of the) time integration, used by the Courant number clipping
  */
-template <class T> __host__ __device__ __forceinline__ void WaveSpecPropCell(int i, T dt, int nfreq, int ndir, int stride, int wavesolver, bool refraction, bool freqshift, bool dirsector, T wavetheta, T dtheta, T ctmax, T wavedepthmin, const T* costh, const T* sinth, const T* dsigma, const T* h, const T* u, const T* v, const T* dhdx, const T* dhdy, const T* dhdt, const T* dudx, const T* dudy, const T* dvdx, const T* dvdy, const T* k, const T* cg, const T* dsdd, const T* N, T* dN)
+template <class T> __host__ __device__ __forceinline__ void WaveSpecPropCell(int i, T dt, int nfreq, int ndir, int stride, int wavesolver, bool refraction, bool freqshift, bool dirsector, T wavetheta, T dtheta, T ctmax, T wavedepthmin, const T* __restrict__ costh, const T* __restrict__ sinth, const T* __restrict__ dsigma, const T* __restrict__ h, const T* __restrict__ u, const T* __restrict__ v, const T* __restrict__ dhdx, const T* __restrict__ dhdy, const T* __restrict__ dhdt, const T* __restrict__ dudx, const T* __restrict__ dudy, const T* __restrict__ dvdx, const T* __restrict__ dvdy, const T* __restrict__ k, const T* __restrict__ cg, const T* __restrict__ dsdd, const T* __restrict__ N, T* __restrict__ dN)
 {
 	T hc = h[i];
 	if (hc <= wavedepthmin)
@@ -742,7 +771,7 @@ template <class T> __host__ __device__ __forceinline__ void WaveSpecPropCell(int
  * @brief Update of the action density for one cell: N = alpha*N_o + (1-alpha)*(N + dt*dN), N >= 0 and N = 0 in dry cells.
  * alpha = 0: forward Euler step (or first stage of Heun / SSP-RK2); alpha = 0.5: second stage of Heun / SSP-RK2.
  */
-template <class T> __host__ __device__ __forceinline__ void WaveUpdateCell(int i, T dt, T alpha, int nspec, int stride, T wavedepthmin, const T* h, const T* No, const T* dN, T* N)
+template <class T> __host__ __device__ __forceinline__ void WaveUpdateCell(int i, T dt, T alpha, int nspec, int stride, T wavedepthmin, const T* __restrict__ h, const T* __restrict__ No, const T* __restrict__ dN, T* __restrict__ N)
 {
 	bool wet = h[i] > wavedepthmin;
 	for (int ispec = 0; ispec < nspec; ispec++)
@@ -799,7 +828,7 @@ template <class T> __host__ __device__ __forceinline__ void WaveJonswapShape(T D
  * @brief Normalisation integrals of the discrete JONSWAP spectrum: m0 = sum(E(sigma) dsigma) and Dsum = sum(D(theta) dtheta).
  * They only depend on Tp, gamma, Dir and Dspr, so for a spatially uniform boundary they are calculated once per time on the host.
  */
-template <class T> __host__ __device__ __forceinline__ void WaveJonswapNorm(int nfreq, int ndir, bool dirsector, T dtheta, const T* sigma, const T* dsigma, const T* theta, T Tp, T Dir, T Dspr, T gamma, T& m0, T& Dsum)
+template <class T> __host__ __device__ __forceinline__ void WaveJonswapNorm(int nfreq, int ndir, bool dirsector, T dtheta, const T* __restrict__ sigma, const T* __restrict__ dsigma, const T* __restrict__ theta, T Tp, T Dir, T Dspr, T gamma, T& m0, T& Dsum)
 {
 	m0 = T(0.0);
 	Dsum = T(0.0);
@@ -831,7 +860,7 @@ template <class T> __host__ __device__ __forceinline__ void WaveJonswapNorm(int 
 /**
  * @brief Action density of one spectral bin of a discrete JONSWAP spectrum with known normalisation integrals (see WaveJonswapNorm).
  */
-template <class T> __host__ __device__ __forceinline__ T WaveJonswapNbin(int nfreq, int ndir, const T* sigma, const T* theta, int ispec, T Hs, T Tp, T Dir, T Dspr, T gamma, T m0, T Dsum)
+template <class T> __host__ __device__ __forceinline__ T WaveJonswapNbin(int nfreq, int ndir, const T* __restrict__ sigma, const T* __restrict__ theta, int ispec, T Hs, T Tp, T Dir, T Dspr, T gamma, T m0, T Dsum)
 {
 	if (Hs <= T(0.0) || Tp <= T(0.0) || m0 <= T(0.0) || Dsum <= T(0.0))
 	{
@@ -847,7 +876,7 @@ template <class T> __host__ __device__ __forceinline__ T WaveJonswapNbin(int nfr
 }
 
 
-template <class T> __host__ __device__ __forceinline__ T WaveJonswapN(int nfreq, int ndir, bool dirsector, T dtheta, const T* sigma, const T* dsigma, const T* theta, int ispec, T Hs, T Tp, T Dir, T Dspr, T gamma)
+template <class T> __host__ __device__ __forceinline__ T WaveJonswapN(int nfreq, int ndir, bool dirsector, T dtheta, const T* __restrict__ sigma, const T* __restrict__ dsigma, const T* __restrict__ theta, int ispec, T Hs, T Tp, T Dir, T Dspr, T gamma)
 {
 	T m0, Dsum;
 	WaveJonswapNorm(nfreq, ndir, dirsector, dtheta, sigma, dsigma, theta, Tp, Dir, Dspr, gamma, m0, Dsum);
@@ -866,7 +895,7 @@ template <class T> __host__ __device__ __forceinline__ T WaveJonswapN(int nfreq,
  * Faces of half-boundary blocks that are not on the boundary are left untouched.
  * woff is the offset of the bin in the batch work arrays (j*specstride for the j-th bin of the batch).
  */
-template <class T> __host__ __device__ __forceinline__ void WavebndFaceCell(int isright, int istop, int ib, int tx, int ispec, int woff, int type, T Hs, T Tp, T Dir, T Dspr, T gamma, T m0n, T Dsumn, T Ngrp, T bndfac, int halowidth, int blkmemwidth, int blkwidth, int nfreq, int ndir, int stride, bool dirsector, T dtheta, T wavedepthmin, const int* nbrlo, const int* nbrhi, const T* sigma, const T* dsigma, const T* theta, const T* costh, const T* sinth, const T* h, const T* u, const T* v, const T* cg, const T* N, T* Fx, T* Fy)
+template <class T> __host__ __device__ __forceinline__ void WavebndFaceCell(int isright, int istop, int ib, int tx, int ispec, int woff, int type, T Hs, T Tp, T Dir, T Dspr, T gamma, T m0n, T Dsumn, T Ngrp, T bndfac, int halowidth, int blkmemwidth, int blkwidth, int nfreq, int ndir, int stride, bool dirsector, T dtheta, T wavedepthmin, const int* __restrict__ nbrlo, const int* __restrict__ nbrhi, const T* __restrict__ sigma, const T* __restrict__ dsigma, const T* __restrict__ theta, const T* __restrict__ costh, const T* __restrict__ sinth, const T* __restrict__ h, const T* __restrict__ u, const T* __restrict__ v, const T* __restrict__ cg, const T* __restrict__ N, T* __restrict__ Fx, T* __restrict__ Fy)
 {
 	int bw = blkwidth;
 	int ifreq = ispec / ndir;
@@ -953,7 +982,7 @@ template <class T> __host__ __device__ __forceinline__ void WavebndFaceCell(int 
  * @brief Wave force on the flow in one cell (shared CPU/GPU): Fx = -(dSxx/dx + dSxy/dy), Fy = -(dSxy/dx + dSyy/dy) (N/m2).
  * Central differences, the halo of the radiation stresses must be filled. Dry cells: no force.
  */
-template <class T> __host__ __device__ __forceinline__ void WaveForceCell(int ix, int iy, int ib, int halowidth, int blkmemwidth, T delta, T wavedepthmin, const T* h, const T* Sxx, const T* Sxy, const T* Syy, T* Fx, T* Fy)
+template <class T> __host__ __device__ __forceinline__ void WaveForceCell(int ix, int iy, int ib, int halowidth, int blkmemwidth, T delta, T wavedepthmin, const T* __restrict__ h, const T* __restrict__ Sxx, const T* __restrict__ Sxy, const T* __restrict__ Syy, T* __restrict__ Fx, T* __restrict__ Fy)
 {
 	int i = memloc(halowidth, blkmemwidth, ix, iy, ib);
 	if (h[i] <= wavedepthmin)
@@ -982,7 +1011,7 @@ template <class T> __host__ __device__ __forceinline__ void WaveForceCell(int ix
  * @param h Wave depth (medium.h); sigma, dsigma: spectral grid; N: action density; k: wave number (kin.k);
  * uwind, vwind: 10 m wind (medium.uwind, medium.vwind)
  */
-template <class T> __host__ __device__ __forceinline__ void WaveSourceIntegrals(int i, WaveSrcCoef<T> cf, const T* h, const T* sigma, const T* dsigma, const T* N, const T* k, const T* uwind, const T* vwind, WaveSrcCell<T>& sc)
+template <class T> __host__ __device__ __forceinline__ void WaveSourceIntegrals(int i, WaveSrcCoef<T> cf, const T* __restrict__ h, const T* __restrict__ sigma, const T* __restrict__ dsigma, const T* __restrict__ N, const T* __restrict__ k, const T* __restrict__ uwind, const T* __restrict__ vwind, WaveSrcCell<T>& sc)
 {
 	const int nf = cf.nfreq;
 	const int nd = cf.ndir;
@@ -1103,7 +1132,7 @@ template <class T> __host__ __device__ __forceinline__ void WaveSourceIntegrals(
  *
  * @param sigma, theta Spectral grid; k Wave number (kin.k)
  */
-template <class T> __host__ __device__ __forceinline__ void WaveSourceBin(WaveSrcCoef<T> cf, const T* sigma, const T* theta, const T* k, const WaveSrcCell<T>& sc, int i, int ifreq, int idir, T& Dsink, T& Bgrow, T& Alin)
+template <class T> __host__ __device__ __forceinline__ void WaveSourceBin(WaveSrcCoef<T> cf, const T* __restrict__ sigma, const T* __restrict__ theta, const T* __restrict__ k, const WaveSrcCell<T>& sc, int i, int ifreq, int idir, T& Dsink, T& Bgrow, T& Alin)
 {
 	Dsink = T(0.0); Bgrow = T(0.0); Alin = T(0.0);
 	if (!sc.wet)
@@ -1160,7 +1189,7 @@ template <class T> __host__ __device__ __forceinline__ void WaveSourceBin(WaveSr
  * @brief Maximum change of action density allowed by the limiter: limiterfac * Phillips level N = 0.0081/(2 sigma k^3 cg).
  * Returns a negative value when the limiter is not active.
  */
-template <class T> __host__ __device__ __forceinline__ T WaveLimiterN(WaveSrcCoef<T> cf, const T* sigma, const T* k, const T* cg, int i, int ifreq)
+template <class T> __host__ __device__ __forceinline__ T WaveLimiterN(WaveSrcCoef<T> cf, const T* __restrict__ sigma, const T* __restrict__ k, const T* __restrict__ cg, int i, int ifreq)
 {
 	if (!cf.wavelimiter || cf.windinput <= 0)
 	{
@@ -1181,7 +1210,7 @@ template <class T> __host__ __device__ __forceinline__ T WaveLimiterN(WaveSrcCoe
  * @brief Source term step of the explicit solver for one cell (operator splitting after the propagation):
  * N = (N + dt (Alin + Bgrow N)) / (1 + dt Dsink), sinks implicit (unconditionally stable), wind growth explicit, with limiter.
  */
-template <class T> __host__ __device__ __forceinline__ void WaveSourceStepCell(int i, T dt, WaveSrcCoef<T> cf, const T* h, const T* sigma, const T* dsigma, const T* theta, const T* k, const T* cg, const T* uwind, const T* vwind, T* N)
+template <class T> __host__ __device__ __forceinline__ void WaveSourceStepCell(int i, T dt, WaveSrcCoef<T> cf, const T* __restrict__ h, const T* __restrict__ sigma, const T* __restrict__ dsigma, const T* __restrict__ theta, const T* __restrict__ k, const T* __restrict__ cg, const T* __restrict__ uwind, const T* __restrict__ vwind, T* __restrict__ N)
 {
 	WaveSrcCell<T> sc;
 	WaveSourceIntegrals(i, cf, h, sigma, dsigma, N, k, uwind, vwind, sc);
@@ -1212,7 +1241,7 @@ template <class T> __host__ __device__ __forceinline__ void WaveSourceStepCell(i
 /**
  * @brief Dissipation diagnostics of one cell (W/m2): Dbr (breaking), Dwc (whitecapping), Dfr (bottom friction), and Qb.
  */
-template <class T> __host__ __device__ __forceinline__ void WaveSourceDiagCell(int i, WaveSrcCoef<T> cf, const T* h, const T* sigma, const T* dsigma, const T* N, const T* k, const T* uwind, const T* vwind, T* Dbr, T* Dwc, T* Dfr, T* Qb)
+template <class T> __host__ __device__ __forceinline__ void WaveSourceDiagCell(int i, WaveSrcCoef<T> cf, const T* __restrict__ h, const T* __restrict__ sigma, const T* __restrict__ dsigma, const T* __restrict__ N, const T* __restrict__ k, const T* __restrict__ uwind, const T* __restrict__ vwind, T* __restrict__ Dbr, T* __restrict__ Dwc, T* __restrict__ Dfr, T* __restrict__ Qb)
 {
 	WaveSrcCell<T> sc;
 	WaveSourceIntegrals(i, cf, h, sigma, dsigma, N, k, uwind, vwind, sc);

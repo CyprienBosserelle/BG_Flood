@@ -37,29 +37,6 @@ template void fillHaloWaveGPU<double>(Param XParam, WaveParam XWaveParam, BlockP
 
 
 /**
- * @brief Reset the action density tendency (dN) to zero (GPU). One thread per cell, looping over the spectral bins.
- */
-template <class T> __global__ void ResetWaveAdvGPU(Param XParam, WaveParam XWaveParam, BlockP<T> XBlock, WaveAdvanceP<T> XAdv)
-{
-	unsigned int halowidth = XParam.halowidth;
-	unsigned int blkmemwidth = blockDim.x + halowidth * 2;
-	unsigned int ix = threadIdx.x;
-	unsigned int iy = threadIdx.y;
-	unsigned int ibl = blockIdx.x;
-	unsigned int ib = XBlock.active[ibl];
-
-	int i = memloc(halowidth, blkmemwidth, ix, iy, ib);
-
-	for (int ispec = 0; ispec < XWaveParam.nspec; ispec++)
-	{
-		XAdv.dN[specloc(XWaveParam.specstride, ispec, i)] = T(0.0);
-	}
-}
-template __global__ void ResetWaveAdvGPU<float>(Param XParam, WaveParam XWaveParam, BlockP<float> XBlock, WaveAdvanceP<float> XAdv);
-template __global__ void ResetWaveAdvGPU<double>(Param XParam, WaveParam XWaveParam, BlockP<double> XBlock, WaveAdvanceP<double> XAdv);
-
-
-/**
  * @brief Explicit update N = alpha*N_o + (1-alpha)*(N + dt*dN) (GPU). See WaveUpdateCell.
  */
 template <class T> __global__ void UpdateWaveActionGPU(Param XParam, WaveParam XWaveParam, BlockP<T> XBlock, T dt, T alpha, WaveModel<T> XWave)
@@ -115,41 +92,67 @@ template __global__ void WaveKinGPU<double>(Param XParam, WaveParam XWaveParam, 
 
 
 /**
- * @brief Action density fluxes through the left faces for a batch of bins (GPU). Launched with gridDim = nblk*nbins
- * (virtual blocks, see InitWaveVirtualBlocks) and blockDim = (blkwidth + halowidth, blkwidth).
+ * @brief Neighbour of block ib along one edge, at position t (0 to blkwidth-1) along that edge.
+ * side: 0 left, 1 right, 2 bottom, 3 top. Each half of an edge can have a different neighbour (finer neighbours).
  */
-template <class T> __global__ void WaveFluxXGPU(Param XParam, WaveParam XWaveParam, int ispec0, BlockP<T> XBlock, BlockP<T> vblocks, WaveModel<T> XWave)
+template <class T> __device__ __forceinline__ int WaveEdgeNeighbour(const BlockP<T>& XBlock, int ib, int side, int t, int bw)
 {
-	int ix = threadIdx.x;
-	int iy = threadIdx.y;
-	int ibv = vblocks.active[blockIdx.x];
-	int ib = ibv % XParam.nblkmem;
-	int j = ibv / XParam.nblkmem;
-
-	T delta = calcres(T(XParam.delta), XBlock.level[ib]);
-	WaveFluxXCell(ix, iy, ib, ispec0 + j, j * XWaveParam.specstride, XParam.halowidth, XParam.blkmemwidth, XWaveParam.ndir, XWaveParam.specstride, XWaveParam.wavesolver, T(XWaveParam.wavedepthmin), delta, XWave.spec.costh, XWave.medium.h, XWave.medium.u, XWave.kin.cg, XWave.action.N, XWave.work.dNdx, XWave.work.Fx);
+	bool lo = t < (bw / 2);
+	if (side == 0) return lo ? XBlock.LeftBot[ib] : XBlock.LeftTop[ib];
+	if (side == 1) return lo ? XBlock.RightBot[ib] : XBlock.RightTop[ib];
+	if (side == 2) return lo ? XBlock.BotLeft[ib] : XBlock.BotRight[ib];
+	return lo ? XBlock.TopLeft[ib] : XBlock.TopRight[ib];
 }
-template __global__ void WaveFluxXGPU<float>(Param XParam, WaveParam XWaveParam, int ispec0, BlockP<float> XBlock, BlockP<float> vblocks, WaveModel<float> XWave);
-template __global__ void WaveFluxXGPU<double>(Param XParam, WaveParam XWaveParam, int ispec0, BlockP<double> XBlock, BlockP<double> vblocks, WaveModel<double> XWave);
-
 
 /**
- * @brief Action density fluxes through the bottom faces for a batch of bins (GPU). Launched with gridDim = nblk*nbins
- * (virtual blocks) and blockDim = (blkwidth, blkwidth + halowidth).
+ * @brief True if the flux through this edge face is set from outside the block after WaveFluxEdgeGPU: domain boundary
+ * (neighbour is the block itself, wave boundary conditions) or finer neighbour (refinement flux correction,
+ * HaloFluxGPULRnew / HaloFluxGPUBTnew). These faces are read from XWave.work.Fx/Fy by WaveGeoFluxDivGPU.
  */
-template <class T> __global__ void WaveFluxYGPU(Param XParam, WaveParam XWaveParam, int ispec0, BlockP<T> XBlock, BlockP<T> vblocks, WaveModel<T> XWave)
+__device__ __forceinline__ bool WaveEdgeIsSet(int nbr, int ib, const int* level)
 {
-	int ix = threadIdx.x;
-	int iy = threadIdx.y;
+	return nbr == ib || level[nbr] > level[ib];
+}
+
+/**
+ * @brief Action density fluxes through the block edges that are needed outside the block, for a batch of bins (GPU).
+ * Launched on the virtual blocks (gridDim = nblk*nbins, see InitWaveVirtualBlocks) with blockDim = (blkwidth, 4):
+ * threadIdx.y = 0/1: left/right edge (Fx at ix = 0 / blkwidth), 2/3: bottom/top edge (Fy at iy = 0 / blkwidth).
+ *
+ * Only two kinds of edge faces are calculated here and stored in XWave.work.Fx/Fy (the other threads return at once):
+ * - faces set from outside the block afterwards (WaveEdgeIsSet: domain boundary or finer neighbour): stored so the faces
+ *   not overwritten by the boundary conditions keep their upwind value;
+ * - faces of a fine block next to a coarser block: read by the coarse block in the refinement flux correction.
+ * All the other edge faces (same level neighbour, the usual case) are calculated directly in WaveGeoFluxDivGPU, as are
+ * the interior faces. The vertical edges are read column-wise (uncoalesced), so computing every edge here was slow.
+ */
+template <class T> __global__ void WaveFluxEdgeGPU(Param XParam, WaveParam XWaveParam, int ispec0, BlockP<T> XBlock, BlockP<T> vblocks, WaveModel<T> XWave)
+{
+	int t = threadIdx.x;
+	int side = threadIdx.y;
+	int bw = XParam.blkwidth;
 	int ibv = vblocks.active[blockIdx.x];
 	int ib = ibv % XParam.nblkmem;
 	int j = ibv / XParam.nblkmem;
 
+	int nbr = WaveEdgeNeighbour(XBlock, ib, side, t, bw);
+	if (nbr != ib && XBlock.level[nbr] == XBlock.level[ib])
+	{
+		return; // same level neighbour: calculated in WaveGeoFluxDivGPU
+	}
+
 	T delta = calcres(T(XParam.delta), XBlock.level[ib]);
-	WaveFluxYCell(ix, iy, ib, ispec0 + j, j * XWaveParam.specstride, XParam.halowidth, XParam.blkmemwidth, XWaveParam.ndir, XWaveParam.specstride, XWaveParam.wavesolver, T(XWaveParam.wavedepthmin), delta, XWave.spec.sinth, XWave.medium.h, XWave.medium.v, XWave.kin.cg, XWave.action.N, XWave.work.dNdy, XWave.work.Fy);
+	if (side < 2)
+	{
+		WaveFluxXCell((side == 0) ? 0 : bw, t, ib, ispec0 + j, j * XWaveParam.specstride, XParam.halowidth, XParam.blkmemwidth, XWaveParam.ndir, XWaveParam.specstride, XWaveParam.wavesolver, T(XWaveParam.wavedepthmin), delta, XWave.spec.costh, XWave.medium.h, XWave.medium.u, XWave.kin.cg, XWave.action.N, XWave.work.dNdx, XWave.work.Fx);
+	}
+	else
+	{
+		WaveFluxYCell(t, (side == 2) ? 0 : bw, ib, ispec0 + j, j * XWaveParam.specstride, XParam.halowidth, XParam.blkmemwidth, XWaveParam.ndir, XWaveParam.specstride, XWaveParam.wavesolver, T(XWaveParam.wavedepthmin), delta, XWave.spec.sinth, XWave.medium.h, XWave.medium.v, XWave.kin.cg, XWave.action.N, XWave.work.dNdy, XWave.work.Fy);
+	}
 }
-template __global__ void WaveFluxYGPU<float>(Param XParam, WaveParam XWaveParam, int ispec0, BlockP<float> XBlock, BlockP<float> vblocks, WaveModel<float> XWave);
-template __global__ void WaveFluxYGPU<double>(Param XParam, WaveParam XWaveParam, int ispec0, BlockP<double> XBlock, BlockP<double> vblocks, WaveModel<double> XWave);
+template __global__ void WaveFluxEdgeGPU<float>(Param XParam, WaveParam XWaveParam, int ispec0, BlockP<float> XBlock, BlockP<float> vblocks, WaveModel<float> XWave);
+template __global__ void WaveFluxEdgeGPU<double>(Param XParam, WaveParam XWaveParam, int ispec0, BlockP<double> XBlock, BlockP<double> vblocks, WaveModel<double> XWave);
 
 
 /**
@@ -231,27 +234,86 @@ template void WavebndFluxGPUseg<double>(Param XParam, WaveParam XWaveParam, cons
 
 
 /**
- * @brief Divergence of the geographic fluxes of a batch of spectral bins added to dN (GPU). Launched on the virtual blocks.
+ * @brief Geographic propagation of a batch of spectral bins in one kernel (GPU): fluxes through the interior faces
+ * and divergence, dN = -(Fx[right] - Fx[left] + Fy[top] - Fy[bottom]) / delta (see WaveGeoDiv).
+ *
+ * Launched on the virtual blocks with blockDim = (blkwidth, blkwidth) and (2 * blkwidth * (blkwidth + 1)) values of
+ * dynamic shared memory. Each thread calculates the left and bottom faces of its cell into shared memory (instead of
+ * writing them to XWave.work.Fx/Fy and reading them back in a separate divergence kernel); the last column / row also
+ * calculate the right / top edge. Edge faces that are set from outside the block (domain boundary, finer neighbour)
+ * are read from XWave.work.Fx/Fy, where WaveFluxEdgeGPU, the boundary conditions and the refinement flux correction
+ * have put them. The result is identical to WaveFluxXCell / WaveFluxYCell followed by WaveGeoDivCell (CPU version).
+ *
+ * This is the first term written to dN at each stage (no reset of dN is needed); WaveSpecPropGPU then adds its terms.
  */
-template <class T> __global__ void WaveGeoDivGPU(Param XParam, WaveParam XWaveParam, int ispec0, BlockP<T> XBlock, BlockP<T> vblocks, WaveModel<T> XWave)
+template <class T> __global__ void WaveGeoFluxDivGPU(Param XParam, WaveParam XWaveParam, int ispec0, BlockP<T> XBlock, BlockP<T> vblocks, WaveModel<T> XWave)
 {
+	extern __shared__ unsigned char wavegeosmem[];
+	const int bw = XParam.blkwidth;
+	T* sFx = reinterpret_cast<T*>(wavegeosmem); // bw rows of (bw + 1) x faces
+	T* sFy = sFx + bw * (bw + 1);               // (bw + 1) rows of bw y faces
+
 	int ix = threadIdx.x;
 	int iy = threadIdx.y;
 	int ibv = vblocks.active[blockIdx.x];
 	int ib = ibv % XParam.nblkmem;
 	int j = ibv / XParam.nblkmem;
 
+	const int hw = XParam.halowidth;
+	const int mw = XParam.blkmemwidth;
+	const int stride = XWaveParam.specstride;
+	const int ispec = ispec0 + j;
+	const int woff = j * stride;
+	const T hmin = T(XWaveParam.wavedepthmin);
 	T delta = calcres(T(XParam.delta), XBlock.level[ib]);
-	WaveGeoDivCell(ix, iy, ib, ispec0 + j, j * XWaveParam.specstride, XParam.halowidth, XParam.blkmemwidth, XWaveParam.specstride, delta, XWave.work.Fx, XWave.work.Fy, XWave.adv.dN);
+
+	// x faces: left face of this cell, plus the right edge for the last column. Edge faces set from outside the block
+	// (domain boundary, finer neighbour: see WaveEdgeIsSet) are read from Fx, the others are calculated here.
+	int rx = iy * (bw + 1);
+	if (ix == 0 && WaveEdgeIsSet(WaveEdgeNeighbour(XBlock, ib, 0, iy, bw), ib, XBlock.level))
+	{
+		sFx[rx] = XWave.work.Fx[memloc(hw, mw, 0, iy, ib) + woff];
+	}
+	else
+	{
+		sFx[rx + ix] = WaveFluxXFace(ix, iy, ib, ispec, woff, hw, mw, XWaveParam.ndir, stride, XWaveParam.wavesolver, hmin, delta, XWave.spec.costh, XWave.medium.h, XWave.medium.u, XWave.kin.cg, XWave.action.N, XWave.work.dNdx);
+	}
+	if (ix == bw - 1)
+	{
+		sFx[rx + bw] = WaveEdgeIsSet(WaveEdgeNeighbour(XBlock, ib, 1, iy, bw), ib, XBlock.level) ? XWave.work.Fx[memloc(hw, mw, bw, iy, ib) + woff]
+			: WaveFluxXFace(bw, iy, ib, ispec, woff, hw, mw, XWaveParam.ndir, stride, XWaveParam.wavesolver, hmin, delta, XWave.spec.costh, XWave.medium.h, XWave.medium.u, XWave.kin.cg, XWave.action.N, XWave.work.dNdx);
+	}
+
+	// y faces: bottom face of this cell, plus the top edge for the last row (same rule for the edge faces)
+	if (iy == 0 && WaveEdgeIsSet(WaveEdgeNeighbour(XBlock, ib, 2, ix, bw), ib, XBlock.level))
+	{
+		sFy[ix] = XWave.work.Fy[memloc(hw, mw, ix, 0, ib) + woff];
+	}
+	else
+	{
+		sFy[iy * bw + ix] = WaveFluxYFace(ix, iy, ib, ispec, woff, hw, mw, XWaveParam.ndir, stride, XWaveParam.wavesolver, hmin, delta, XWave.spec.sinth, XWave.medium.h, XWave.medium.v, XWave.kin.cg, XWave.action.N, XWave.work.dNdy);
+	}
+	if (iy == bw - 1)
+	{
+		sFy[bw * bw + ix] = WaveEdgeIsSet(WaveEdgeNeighbour(XBlock, ib, 3, ix, bw), ib, XBlock.level) ? XWave.work.Fy[memloc(hw, mw, ix, bw, ib) + woff]
+			: WaveFluxYFace(ix, bw, ib, ispec, woff, hw, mw, XWaveParam.ndir, stride, XWaveParam.wavesolver, hmin, delta, XWave.spec.sinth, XWave.medium.h, XWave.medium.v, XWave.kin.cg, XWave.action.N, XWave.work.dNdy);
+	}
+
+	__syncthreads();
+
+	int i = memloc(hw, mw, ix, iy, ib);
+	XWave.adv.dN[specloc(stride, ispec, i)] = WaveGeoDiv(sFx[rx + ix], sFx[rx + ix + 1], sFy[iy * bw + ix], sFy[(iy + 1) * bw + ix], delta);
 }
-template __global__ void WaveGeoDivGPU<float>(Param XParam, WaveParam XWaveParam, int ispec0, BlockP<float> XBlock, BlockP<float> vblocks, WaveModel<float> XWave);
-template __global__ void WaveGeoDivGPU<double>(Param XParam, WaveParam XWaveParam, int ispec0, BlockP<double> XBlock, BlockP<double> vblocks, WaveModel<double> XWave);
+template __global__ void WaveGeoFluxDivGPU<float>(Param XParam, WaveParam XWaveParam, int ispec0, BlockP<float> XBlock, BlockP<float> vblocks, WaveModel<float> XWave);
+template __global__ void WaveGeoFluxDivGPU<double>(Param XParam, WaveParam XWaveParam, int ispec0, BlockP<double> XBlock, BlockP<double> vblocks, WaveModel<double> XWave);
 
 
 /**
  * @brief Spectral propagation (refraction and frequency shift) (GPU). One thread per cell. See WaveSpecPropCell.
  */
-template <class T> __global__ void WaveSpecPropGPU(Param XParam, WaveParam XWaveParam, T dt, BlockP<T> XBlock, WaveModel<T> XWave)
+// __launch_bounds__: launched with 16x16 threads (blkwidth = 16); asking for 4 blocks per SM caps the registers at 64
+// (72 without it, i.e. only 3 blocks per SM). This kernel waits on memory latency, so more resident warps help.
+template <class T> __global__ void __launch_bounds__(256, 4) WaveSpecPropGPU(Param XParam, WaveParam XWaveParam, T dt, BlockP<T> XBlock, WaveModel<T> XWave)
 {
 	unsigned int ix = threadIdx.x;
 	unsigned int iy = threadIdx.y;
@@ -263,8 +325,8 @@ template <class T> __global__ void WaveSpecPropGPU(Param XParam, WaveParam XWave
 	WaveSpecPropCell(i, dt, XWaveParam.nfreq, XWaveParam.ndir, XWaveParam.specstride, XWaveParam.wavesolver, XWaveParam.refraction, XWaveParam.freqshift, XWaveParam.dirsector, T(XWaveParam.wavetheta), T(XWaveParam.dtheta), T(XWaveParam.ctmax), T(XWaveParam.wavedepthmin),
 		XWave.spec.costh, XWave.spec.sinth, XWave.spec.dsigma, XWave.medium.h, XWave.medium.u, XWave.medium.v, XWave.medium.dhdx, XWave.medium.dhdy, XWave.medium.dhdt, XWave.medium.dudx, XWave.medium.dudy, XWave.medium.dvdx, XWave.medium.dvdy, XWave.kin.k, XWave.kin.cg, XWave.kin.dsdd, XWave.action.N, XWave.adv.dN);
 }
-template __global__ void WaveSpecPropGPU<float>(Param XParam, WaveParam XWaveParam, float dt, BlockP<float> XBlock, WaveModel<float> XWave);
-template __global__ void WaveSpecPropGPU<double>(Param XParam, WaveParam XWaveParam, double dt, BlockP<double> XBlock, WaveModel<double> XWave);
+template __global__ void __launch_bounds__(256, 4) WaveSpecPropGPU<float>(Param XParam, WaveParam XWaveParam, float dt, BlockP<float> XBlock, WaveModel<float> XWave);
+template __global__ void __launch_bounds__(256, 4) WaveSpecPropGPU<double>(Param XParam, WaveParam XWaveParam, double dt, BlockP<double> XBlock, WaveModel<double> XWave);
 
 
 /**
@@ -368,7 +430,7 @@ template <class T> void WaveForceGPU(Param XParam, WaveParam XWaveParam, BlockP<
 	fillHaloGPU(XParam, XBlock, XWave.force.Sxy);
 	fillHaloGPU(XParam, XBlock, XWave.force.Syy);
 	WaveForceKernelGPU <<< gridDim, blockDim, 0 >>> (XParam, XWaveParam, XBlock, XWave);
-	CUDA_CHECK(cudaDeviceSynchronize());
+	CUDA_CHECK(cudaGetLastError());
 }
 template void WaveForceGPU<float>(Param XParam, WaveParam XWaveParam, BlockP<float> XBlock, WaveModel<float> XWave);
 template void WaveForceGPU<double>(Param XParam, WaveParam XWaveParam, BlockP<double> XBlock, WaveModel<double> XWave);
@@ -387,20 +449,20 @@ template <class T> void WavePrepGPU(Param XParam, WaveParam XWaveParam, double t
 	T invtadv = (tadv > 0.0) ? T(1.0 / tadv) : T(0.0);
 
 	WaveMediumGPU <<< gridDim, blockDim, 0 >>> (XParam, XWaveParam, invtadv, XModel.blocks, XModel.evolv, XModel.zb, XWave);
-	CUDA_CHECK(cudaDeviceSynchronize());
+	CUDA_CHECK(cudaGetLastError());
 
 	fillHaloGPU(XParam, XModel.blocks, XWave.medium.h);
 	fillHaloGPU(XParam, XModel.blocks, XWave.medium.u);
 	fillHaloGPU(XParam, XModel.blocks, XWave.medium.v);
-	CUDA_CHECK(cudaDeviceSynchronize());
+	CUDA_CHECK(cudaGetLastError());
 
 	gradient <<< gridDim, blockDim, 0 >>> (XParam.halowidth, XModel.blocks.active, XModel.blocks.level, (T)XParam.theta, (T)XParam.delta, XWave.medium.h, XWave.medium.dhdx, XWave.medium.dhdy);
 	gradient <<< gridDim, blockDim, 0 >>> (XParam.halowidth, XModel.blocks.active, XModel.blocks.level, (T)XParam.theta, (T)XParam.delta, XWave.medium.u, XWave.medium.dudx, XWave.medium.dudy);
 	gradient <<< gridDim, blockDim, 0 >>> (XParam.halowidth, XModel.blocks.active, XModel.blocks.level, (T)XParam.theta, (T)XParam.delta, XWave.medium.v, XWave.medium.dvdx, XWave.medium.dvdy);
-	CUDA_CHECK(cudaDeviceSynchronize());
+	CUDA_CHECK(cudaGetLastError());
 
 	WaveKinGPU <<< gridDim, blockDimFull, 0 >>> (XParam, XWaveParam, XModel.blocks, XWave);
-	CUDA_CHECK(cudaDeviceSynchronize());
+	CUDA_CHECK(cudaGetLastError());
 }
 template void WavePrepGPU<float>(Param XParam, WaveParam XWaveParam, double tadv, Model<float> XModel, WaveModel<float> XWave);
 template void WavePrepGPU<double>(Param XParam, WaveParam XWaveParam, double tadv, Model<double> XModel, WaveModel<double> XWave);
@@ -411,15 +473,15 @@ template void WavePrepGPU<double>(Param XParam, WaveParam XWaveParam, double tad
  *
  * Each step processes the whole batch in one call / kernel launch using the virtual blocks (XWave.vblocks),
  * so the number of kernel launches per wave step is divided by nchunk compared to a bin by bin loop.
- * The kernels are launched on the default stream (executed in order); the reused halo and gradient functions synchronise internally.
+ * All the kernels are launched on the default stream, so they run in order without host synchronisation.
  *
  * @param XParamN Light copy of XParam with theta = wavetheta (used for the limited gradients of N)
  */
 template <class T> void WaveGeoPropGPU(Param XParam, Param XParamN, WaveParam XWaveParam, const std::vector<wavebndsegment>& segs, double time, T bndfac, BlockP<T> XBlock, WaveModel<T> XWave)
 {
 	dim3 blockDim(XParam.blkwidth, XParam.blkwidth, 1);
-	dim3 blockDimKX(XParam.blkwidth + XParam.halowidth, XParam.blkwidth, 1);
-	dim3 blockDimKY(XParam.blkwidth, XParam.blkwidth + XParam.halowidth, 1);
+	dim3 blockDimEdge(XParam.blkwidth, 4, 1);
+	size_t geosmem = size_t(2 * XParam.blkwidth * (XParam.blkwidth + 1)) * sizeof(T);
 
 	int stride = XWaveParam.specstride;
 	Param XParamV = XParam;
@@ -441,8 +503,8 @@ template <class T> void WaveGeoPropGPU(Param XParam, Param XParamN, WaveParam XW
 			gradientHaloGPU(XParamNV, XWave.vblocks, Nchunk, XWave.work.dNdx, XWave.work.dNdy);
 		}
 
-		WaveFluxXGPU <<< gridDimV, blockDimKX, 0 >>> (XParam, XWaveParam, ispec0, XBlock, XWave.vblocks, XWave);
-		WaveFluxYGPU <<< gridDimV, blockDimKY, 0 >>> (XParam, XWaveParam, ispec0, XBlock, XWave.vblocks, XWave);
+		// Fluxes through the block edges needed outside the block (boundaries, refinement); all others are in WaveGeoFluxDivGPU
+		WaveFluxEdgeGPU <<< gridDimV, blockDimEdge, 0 >>> (XParam, XWaveParam, ispec0, XBlock, XWave.vblocks, XWave);
 
 		// Boundary conditions: overwrite the fluxes through the faces on the domain boundary
 		for (int iseg = 0; iseg < segs.size(); iseg++)
@@ -450,12 +512,14 @@ template <class T> void WaveGeoPropGPU(Param XParam, Param XParamN, WaveParam XW
 			WavebndFluxGPUseg(XParam, XWaveParam, segs[iseg], time, bndfac, ispec0, nbins, XBlock, XWave);
 		}
 
+		// Refinement: edge fluxes of coarse blocks next to finer blocks from the fine fluxes (conservation)
 		fillHaloLeftRightGPUnew(XParamV, XWave.vblocks, 0, XWave.work.Fx);
 		fillHaloBotTopGPUnew(XParamV, XWave.vblocks, 0, XWave.work.Fy);
 
-		WaveGeoDivGPU <<< gridDimV, blockDim, 0 >>> (XParam, XWaveParam, ispec0, XBlock, XWave.vblocks, XWave);
+		// Interior fluxes and divergence: sets dN (first term of dN at this stage)
+		WaveGeoFluxDivGPU <<< gridDimV, blockDim, geosmem >>> (XParam, XWaveParam, ispec0, XBlock, XWave.vblocks, XWave);
 	}
-	CUDA_CHECK(cudaDeviceSynchronize());
+	CUDA_CHECK(cudaGetLastError());
 }
 template void WaveGeoPropGPU<float>(Param XParam, Param XParamN, WaveParam XWaveParam, const std::vector<wavebndsegment>& segs, double time, float bndfac, BlockP<float> XBlock, WaveModel<float> XWave);
 template void WaveGeoPropGPU<double>(Param XParam, Param XParamN, WaveParam XWaveParam, const std::vector<wavebndsegment>& segs, double time, double bndfac, BlockP<double> XBlock, WaveModel<double> XWave);
@@ -471,14 +535,12 @@ template <class T> void WaveRHSGPU(Param XParam, Param XParamN, WaveParam XWaveP
 	dim3 blockDim(XParam.blkwidth, XParam.blkwidth, 1);
 	dim3 gridDim(XParam.nblk, 1, 1);
 
-	ResetWaveAdvGPU <<< gridDim, blockDim, 0 >>> (XParam, XWaveParam, XModel.blocks, XWave.adv);
-
-	// Geographic propagation
+	// Geographic propagation (sets dN, no reset needed)
 	WaveGeoPropGPU(XParam, XParamN, XWaveParam, XForcing.wavebndseg, time, bndfac, XModel.blocks, XWave);
 
 	// Spectral propagation
 	WaveSpecPropGPU <<< gridDim, blockDim, 0 >>> (XParam, XWaveParam, dt, XModel.blocks, XWave);
-	CUDA_CHECK(cudaDeviceSynchronize());
+	CUDA_CHECK(cudaGetLastError());
 
 	// Source terms
 	// TODO
@@ -517,7 +579,7 @@ template <class T> void WaveGPU(Param XParam, WaveParam XWaveParam, T dt, double
 	// First stage (forward Euler)
 	WaveRHSGPU(XParam, XParamN, XWaveParam, dt, time, XForcing, XModel, XWave);
 	UpdateWaveActionGPU <<< gridDim, blockDim, 0 >>> (XParam, XWaveParam, XModel.blocks, dt, T(0.0), XWave);
-	CUDA_CHECK(cudaDeviceSynchronize());
+	CUDA_CHECK(cudaGetLastError());
 
 	//============================================
 	// Second stage (Heun / SSP-RK2)
@@ -525,7 +587,7 @@ template <class T> void WaveGPU(Param XParam, WaveParam XWaveParam, T dt, double
 	{
 		WaveRHSGPU(XParam, XParamN, XWaveParam, dt, time + double(dt), XForcing, XModel, XWave);
 		UpdateWaveActionGPU <<< gridDim, blockDim, 0 >>> (XParam, XWaveParam, XModel.blocks, dt, T(0.5), XWave);
-		CUDA_CHECK(cudaDeviceSynchronize());
+		CUDA_CHECK(cudaGetLastError());
 	}
 
 	//============================================
@@ -535,18 +597,18 @@ template <class T> void WaveGPU(Param XParam, WaveParam XWaveParam, T dt, double
 	if (WaveAnySource(cf))
 	{
 		WaveSourceStepGPU <<< gridDim, blockDim, 0 >>> (XParam, cf, dt, XModel.blocks, XWave);
-		CUDA_CHECK(cudaDeviceSynchronize());
+		CUDA_CHECK(cudaGetLastError());
 	}
 
 	if (dobulk)
 	{
 		CalcWaveBulkGPU <<< gridDim, blockDim, 0 >>> (XParam, XWaveParam, cf, XModel.blocks, XModel.evolv, XModel.zb, XWave);
-		CUDA_CHECK(cudaDeviceSynchronize());
+		CUDA_CHECK(cudaGetLastError());
 		if (XWaveParam.roller)
 		{
 			WaveRollerGPU(XParam, XWaveParam, dt, XModel.blocks, XWave);
 		}
-		CUDA_CHECK(cudaDeviceSynchronize());
+		CUDA_CHECK(cudaGetLastError());
 	}
 
 	//============================================

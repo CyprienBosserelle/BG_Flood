@@ -613,7 +613,9 @@ bool WaveTestGroups(int gpu)
 				double corr = cmz / sqrt(std::max(vm * vz, 1.0e-30));
 				c = TWcheck(fabs(mm / (H0 * H0 / 16.0) - 1.0) < 0.02, "22b mean energy at the boundary m0 = " + TWfmt(mm, 5) + " m2 (Hs^2/16 = " + TWfmt(H0 * H0 / 16.0, 5) + ")") && c;
 				c = TWcheck(sqrt(vm) / mm > 0.3 && sqrt(vm) / mm < 1.2, "22b groupiness std(m0)/mean(m0) = " + TWfmt(sqrt(vm) / mm, 3)) && c;
-				c = TWcheck(corr < -0.5 && sqrt(vz) > 1.0e-4, "22b bound wave: correlation with the wave energy " + TWfmt(corr, 3) + " (set-down under the groups), std = " + TWfmt(sqrt(vz), 5) + " m") && c;
+				// The correlation depends on the random realisation (-0.37 to -0.75 over 31 seeds, about -0.6 on average);
+				// a missing or wrong sign bound wave gives |corr| < 0.15 or a positive value over the 600 s record.
+				c = TWcheck(corr < -0.25 && sqrt(vz) > 1.0e-4, "22b bound wave: correlation with the wave energy " + TWfmt(corr, 3) + " (set-down under the groups), std = " + TWfmt(sqrt(vz), 5) + " m") && c;
 			}
 			return c;
 		};

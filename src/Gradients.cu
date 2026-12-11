@@ -2798,24 +2798,20 @@ template <class T> void gradientHalo(Param XParam, BlockP<T>XBlock, T* a, T* dad
  */
 template <class T> void gradientHaloGPU(Param XParam, BlockP<T>XBlock, T* a, T* dadx, T* dady)
 {
+	// The four kernels are launched on the default stream: they run in order on the GPU without host synchronisation.
 	dim3 blockDimL(1, XParam.blkwidth, 1);
 	dim3 blockDimB(XParam.blkwidth, 1, 1);
 	dim3 gridDim(XParam.nblk, 1, 1);
 
 	
 	gradientHaloLeftGPU <<< gridDim, blockDimL, 0 >>> (XParam, XBlock, a, dadx, dady);
-	CUDA_CHECK(cudaDeviceSynchronize());
 
 	gradientHaloRightGPU <<< gridDim, blockDimL, 0 >>> (XParam, XBlock, a, dadx, dady);
-	CUDA_CHECK(cudaDeviceSynchronize());
 
 	gradientHaloBotGPU <<< gridDim, blockDimB, 0 >>> (XParam, XBlock, a, dadx, dady);
-	CUDA_CHECK(cudaDeviceSynchronize());
 
 	gradientHaloTopGPU <<< gridDim, blockDimB, 0 >>> (XParam, XBlock, a, dadx, dady);
-	CUDA_CHECK(cudaDeviceSynchronize());
-		
-	
+	CUDA_CHECK(cudaGetLastError());
 }
 
 /**

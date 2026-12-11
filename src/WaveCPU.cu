@@ -313,35 +313,6 @@ template void WavePrepCPU<double>(Param XParam, WaveParam XWaveParam, double tad
 
 
 /**
- * @brief Reset the action density tendency (dN) to zero on the CPU.
- *
- * Note: this is a direct loop rather than calling InitArrayBUQ for each spectral bin because Param is passed by value
- * (and holds strings/vectors) so calling the flow functions nspec times per step is expensive on the CPU.
- */
-template <class T> void ResetWaveAdvCPU(Param XParam, WaveParam XWaveParam, BlockP<T> XBlock, WaveAdvanceP<T> XAdv)
-{
-	int ib;
-	for (int ibl = 0; ibl < XParam.nblk; ibl++)
-	{
-		ib = XBlock.active[ibl];
-		for (int iy = 0; iy < XParam.blkwidth; iy++)
-		{
-			for (int ix = 0; ix < XParam.blkwidth; ix++)
-			{
-				int i = memloc(XParam.halowidth, XParam.blkmemwidth, ix, iy, ib);
-				for (int ispec = 0; ispec < XWaveParam.nspec; ispec++)
-				{
-					XAdv.dN[specloc(XWaveParam.specstride, ispec, i)] = T(0.0);
-				}
-			}
-		}
-	}
-}
-template void ResetWaveAdvCPU<float>(Param XParam, WaveParam XWaveParam, BlockP<float> XBlock, WaveAdvanceP<float> XAdv);
-template void ResetWaveAdvCPU<double>(Param XParam, WaveParam XWaveParam, BlockP<double> XBlock, WaveAdvanceP<double> XAdv);
-
-
-/**
  * @brief Geographic propagation (CPU): add -d(cx N)/dx - d(cy N)/dy to dN, by batches of nchunk spectral bins.
  *
  * For each batch, using the virtual blocks (XWave.vblocks, see InitWaveVirtualBlocks) so the flow block functions
@@ -617,9 +588,7 @@ template <class T> void WaveRHSCPU(Param XParam, Param XParamN, WaveParam XWaveP
 {
 	T bndfac = T(WaveBndTaper(XParam, XWaveParam, time));
 
-	ResetWaveAdvCPU(XParam, XWaveParam, XModel.blocks, XWave.adv);
-
-	// Geographic propagation: dN -= d(cx N)/dx + d(cy N)/dy
+	// Geographic propagation: dN = -(d(cx N)/dx + d(cy N)/dy) (sets dN, no reset needed)
 	WaveGeoPropCPU(XParam, XParamN, XWaveParam, XForcing.wavebndseg, time, bndfac, XModel.blocks, XWave);
 
 	// Spectral propagation: dN -= d(csigma N)/dsigma + d(ctheta N)/dtheta

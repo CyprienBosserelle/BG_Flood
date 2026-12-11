@@ -222,8 +222,9 @@ struct WaveImplicitP
 {
 	/** Active blocks ordered by level for each sweep, size(nblk) */
 	int* order[4];
-	/** Same order for the virtual blocks of all the spectral bins (for the halo filling of one level), size(nblk*nspec):
-	 * for a level starting at levelstart, the entries levelstart*nspec ... are ib + j*nblkmem for all bins j and all blocks of the level */
+	/** Same order for the virtual blocks of the spectral bins of the sweep quadrant (for the halo filling of one level),
+	 * size(nblk*nqb) with nqb = nfreq*qlen[s]: for a level starting at levelstart, the entries levelstart*nqb ... are
+	 * ib + ispec*nblkmem for the nqb quadrant bins ispec (frequency major) and all the blocks of the level */
 	int* vorder[4];
 	/** First entry of each level in order (host memory), size(nlevels+1) */
 	int* levelstart[4];
@@ -245,6 +246,8 @@ struct WaveImplicitP
 	/** Hs at the previous iteration and convergence flag of each cell (2D arrays) */
 	T* Hsold;
 	T* conv;
+	/** Numbers of wet and of converged cells, counted on the GPU (GPU only), size(2) */
+	int* convcount = nullptr;
 };
 
 

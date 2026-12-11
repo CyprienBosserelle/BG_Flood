@@ -76,7 +76,7 @@ template <class T> void Flowbnd(Param XParam, Loop<T> &XLoop, BlockP<T> XBlock, 
 
 
 	}
-	if (XParam.GPUDEVICE >= 0)
+	if (XParam.GPUDEVICE >= 0 && side.nblk > 0) // a launch with gridDim = 0 is an invalid configuration
 	{
 		bndGPU <<< gridDimBBND, blockDim, 0 >>> (XParam, side, XBlock, Atmp, T(itime), XEv.zs, XEv.h, un, ut);
 		CUDA_CHECK(cudaDeviceSynchronize());
@@ -162,7 +162,7 @@ template <class T> void FlowbndFlux(Param XParam, double totaltime, BlockP<T> XB
 	{
 		if (XParam.GPUDEVICE >= 0)
 		{
-			//if (bndseg.left.nblk > 0)
+			if (bndseg.left.nblk > 0) // a launch with gridDim = 0 is an invalid configuration
 			{
 				//Left
 				//template <class T> __global__ void bndFluxGPUSide(Param XParam, bndsegmentside side, BlockP<T> XBlock, DynForcingP<float> Atmp, DynForcingP<float> Zsmap, bool uniform, float zsbnd, T * zs, T * h, T * un, T * ut, T * Fh, T * Fq, T * Ss)
@@ -170,19 +170,19 @@ template <class T> void FlowbndFlux(Param XParam, double totaltime, BlockP<T> XB
 				bndFluxGPUSide <<< gridDimBBNDLeft, blockDim, 0 >>> (XParam, bndseg.left, XBlock, Atmp, bndseg.WLmap, bndseg.uniform, bndseg.type, float(zsbnd), taper, XEv.zs, XEv.h, XEv.u, XEv.v, XFlux.Fhu, XFlux.Fqux, XFlux.Su);
 				CUDA_CHECK(cudaDeviceSynchronize());
 			}
-			//if (bndseg.right.nblk > 0)
+			if (bndseg.right.nblk > 0) // a launch with gridDim = 0 is an invalid configuration
 			{
 				//Right
 				bndFluxGPUSide <<< gridDimBBNDRight, blockDim, 0 >>> (XParam, bndseg.right, XBlock, Atmp, bndseg.WLmap, bndseg.uniform, bndseg.type, float(zsbnd), taper, XEv.zs, XEv.h, XEv.u, XEv.v, XFlux.Fhu, XFlux.Fqux, XFlux.Su);
 				CUDA_CHECK(cudaDeviceSynchronize());
 			}
-			//if (bndseg.top.nblk > 0)
+			if (bndseg.top.nblk > 0) // a launch with gridDim = 0 is an invalid configuration
 			{
 				//top
 				bndFluxGPUSide <<< gridDimBBNDTop, blockDim, 0 >>> (XParam, bndseg.top, XBlock, Atmp, bndseg.WLmap, bndseg.uniform, bndseg.type, float(zsbnd), taper, XEv.zs, XEv.h, XEv.v, XEv.u, XFlux.Fhv, XFlux.Fqvy, XFlux.Sv);
 				CUDA_CHECK(cudaDeviceSynchronize());
 			}
-			//if (bndseg.bot.nblk > 0)
+			if (bndseg.bot.nblk > 0) // a launch with gridDim = 0 is an invalid configuration
 			{
 				//bot
 				bndFluxGPUSide <<< gridDimBBNDBot, blockDim, 0 >>> (XParam, bndseg.bot, XBlock, Atmp, bndseg.WLmap, bndseg.uniform, bndseg.type, float(zsbnd), taper, XEv.zs, XEv.h, XEv.v, XEv.u, XFlux.Fhv, XFlux.Fqvy, XFlux.Sv);
@@ -265,25 +265,25 @@ template <class T> void FlowbndFluxML(Param XParam, double totaltime, BlockP<T> 
 	{
 		if (XParam.GPUDEVICE >= 0)
 		{
-			//if (bndseg.left.nblk > 0)
+			if (bndseg.left.nblk > 0) // a launch with gridDim = 0 is an invalid configuration
 			{
 				//Left
 				bndFluxGPUSide << < gridDimBBNDLeft, blockDim, 0 >> > (XParam, bndseg.left, XBlock, Atmp, bndseg.WLmap, bndseg.uniform, bndseg.type, float(zsbnd), taper, XEv.zs, XEv.h, XEv.u, XEv.v, XFlux.hu, XFlux.hfu, XFlux.hau);
 				CUDA_CHECK(cudaDeviceSynchronize());
 			}
-			//if (bndseg.right.nblk > 0)
+			if (bndseg.right.nblk > 0) // a launch with gridDim = 0 is an invalid configuration
 			{
 				//Right
 				bndFluxGPUSide << < gridDimBBNDRight, blockDim, 0 >> > (XParam, bndseg.right, XBlock, Atmp, bndseg.WLmap, bndseg.uniform, bndseg.type, float(zsbnd), taper, XEv.zs, XEv.h, XEv.u, XEv.v, XFlux.hu, XFlux.hfu, XFlux.hau);
 				CUDA_CHECK(cudaDeviceSynchronize());
 			}
-			//if (bndseg.top.nblk > 0)
+			if (bndseg.top.nblk > 0) // a launch with gridDim = 0 is an invalid configuration
 			{
 				//top
 				bndFluxGPUSide << < gridDimBBNDTop, blockDim, 0 >> > (XParam, bndseg.top, XBlock, Atmp, bndseg.WLmap, bndseg.uniform, bndseg.type, float(zsbnd), taper, XEv.zs, XEv.h, XEv.v, XEv.u, XFlux.hv, XFlux.hfv, XFlux.hav);
 				CUDA_CHECK(cudaDeviceSynchronize());
 			}
-			//if (bndseg.bot.nblk > 0)
+			if (bndseg.bot.nblk > 0) // a launch with gridDim = 0 is an invalid configuration
 			{
 				//bot
 				bndFluxGPUSide << < gridDimBBNDBot, blockDim, 0 >> > (XParam, bndseg.bot, XBlock, Atmp, bndseg.WLmap, bndseg.uniform, bndseg.type, float(zsbnd), taper, XEv.zs, XEv.h, XEv.v, XEv.u, XFlux.hv, XFlux.hfv, XFlux.hfv);

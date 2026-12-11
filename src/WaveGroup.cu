@@ -79,6 +79,54 @@ double WaveBoundTransfer(double g, double h, double w1, double k1, double t1, do
 
 
 /**
+ * @brief Random integer in [0, n), n >= 1, from one or more 32 bit draws of rng (rejection sampling, no bias).
+ *
+ * Only the output of std::mt19937 is fixed by the C++ standard: std::shuffle and std::uniform_real_distribution are
+ * implemented differently by each standard library, so the same seed gave different wave groups on Windows (MSVC) and
+ * Linux (GCC). WaveRngIndex, WaveRngShuffle and WaveRngUniform reproduce the algorithms of the MSVC standard library
+ * (_Rng_from_urng, std::shuffle, generate_canonical), so the realisations of the Windows builds are unchanged and
+ * every platform now gives the same wave groups for a given waveseed.
+ */
+static unsigned WaveRngIndex(std::mt19937& rng, unsigned n)
+{
+	const unsigned long long mask = 0xFFFFFFFFull;
+	const unsigned long long nn = n;
+	for (;;)
+	{
+		unsigned long long v = (unsigned long long)(rng() - std::mt19937::min());
+		if (v / nn < mask / nn || mask % nn == nn - 1)
+		{
+			return unsigned(v % nn);
+		}
+	}
+}
+
+/**
+ * @brief Random permutation of v (Fisher-Yates, same order of draws as the MSVC std::shuffle).
+ */
+static void WaveRngShuffle(std::vector<double>& v, std::mt19937& rng)
+{
+	for (size_t i = 1; i < v.size(); i++)
+	{
+		unsigned j = WaveRngIndex(rng, unsigned(i + 1));
+		if (j != i)
+		{
+			std::swap(v[i], v[j]);
+		}
+	}
+}
+
+/**
+ * @brief Random number in [0, 1] from two 32 bit draws: (u1 + u2 2^32) / 2^64 (as generate_canonical<double, 53>).
+ */
+static double WaveRngUniform(std::mt19937& rng)
+{
+	double u1 = double(rng() - std::mt19937::min());
+	double u2 = double(rng() - std::mt19937::min());
+	return (u1 + u2 * 4294967296.0) / 18446744073709551616.0;
+}
+
+/**
  * @brief Select the forcing record for this time and build its random wave components when it changes.
  * @return true if a new set of components was made
  */
@@ -131,14 +179,14 @@ static bool WaveGroupSetRecord(WaveGroupGen* gen, double time)
 	// Random phases and directions. The directions are the quantiles of a normal distribution of standard
 	// deviation Dspr (stratified sampling, so the directional distribution is the same in every realisation),
 	// randomly assigned to the frequencies.
+	// (portable draws: WaveRngShuffle / WaveRngUniform, the same realisation for a given seed on every platform)
 	std::mt19937 rng(unsigned(wp.waveseed) + 7919u * unsigned(r));
-	std::uniform_real_distribution<double> uni(0.0, 1.0);
 	std::vector<double> z(ncomp);
 	for (int i = 0; i < ncomp; i++)
 	{
 		z[i] = WaveGroupInvNormal((double(i) + 0.5) / double(ncomp));
 	}
-	std::shuffle(z.begin(), z.end(), rng);
+	WaveRngShuffle(z, rng);
 
 	double thm = (270.0 - b.Dir) * pi / 180.0;
 	double sdir = b.Dspr * pi / 180.0;
@@ -148,7 +196,7 @@ static bool WaveGroupSetRecord(WaveGroupGen* gen, double time)
 	{
 		double S = (Ssum > 0.0) ? gen->amp[i] * m0 / Ssum : 0.0;
 		gen->amp[i] = sqrt(2.0 * S * df);
-		gen->phase[i] = 2.0 * pi * uni(rng);
+		gen->phase[i] = 2.0 * pi * WaveRngUniform(rng);
 		double th = thm + sdir * z[i];
 		gen->dir[i] = th;
 		double w = 2.0 * pi * gen->freq[i];
@@ -786,14 +834,14 @@ template <class T> void WaveRollerGPU(Param XParam, WaveParam XWaveParam, T dt, 
 	dim3 blockDim(XParam.blkwidth, XParam.blkwidth, 1);
 	dim3 gridDim(XParam.nblk, 1, 1);
 	WaveRollerVelGPU <<< gridDim, blockDim, 0 >>> (XParam, XWaveParam, dt, XBlock, XWave);
-	CUDA_CHECK(cudaDeviceSynchronize());
+	CUDA_CHECK(cudaGetLastError());
 	fillHaloGPU(XParam, XBlock, XWave.roller.Er);
 	fillHaloGPU(XParam, XBlock, XWave.roller.cx);
 	fillHaloGPU(XParam, XBlock, XWave.roller.cy);
 	WaveRollerUpdateGPU <<< gridDim, blockDim, 0 >>> (XParam, XWaveParam, dt, XBlock, XWave);
-	CUDA_CHECK(cudaDeviceSynchronize());
+	CUDA_CHECK(cudaGetLastError());
 	WaveRollerStressGPU <<< gridDim, blockDim, 0 >>> (XParam, XWaveParam, XBlock, XWave);
-	CUDA_CHECK(cudaDeviceSynchronize());
+	CUDA_CHECK(cudaGetLastError());
 }
 template void WaveRollerGPU<float>(Param XParam, WaveParam XWaveParam, float dt, BlockP<float> XBlock, WaveModel<float> XWave);
 template void WaveRollerGPU<double>(Param XParam, WaveParam XWaveParam, double dt, BlockP<double> XBlock, WaveModel<double> XWave);
