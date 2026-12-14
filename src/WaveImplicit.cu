@@ -907,11 +907,40 @@ template int WaveImplicitCPU<double>(Param XParam, WaveParam XWaveParam, double 
 // GPU
 //==============================================================================
 
+/** Largest thread block of WaveImplicitLevelGPU (its __launch_bounds__: sets the register cap, 65536 / 512 = 128) */
+#define WAVEIMP_MAXTHREADS 512
+
+/**
+ * @brief Number of frequency rows (blockDim.y) of WaveImplicitLevelGPU for a level of nbl blocks.
+ *
+ * - more blocks than multiprocessors: 256/blkwidth rows (256 threads: two blocks per multiprocessor with 128 registers,
+ *   so up to 2 x nsm blocks run at once);
+ * - otherwise every block has its own multiprocessor: one frequency per row (nfreq rows, at most
+ *   WAVEIMP_MAXTHREADS/blkwidth) for the shortest pipeline (2*blkwidth - 1 + nfreq - 1 steps of one frequency).
+ * forced > 0 (environment variable BG_WAVEIMP_ROWS, for benchmarks) imposes the number of rows.
+ * The result does not depend on the number of rows (same update order, see WaveImplicitLevelGPU).
+ */
+static int WaveImplicitLevelRows(int nbl, int nsm, int bw, int nfreq, int forced)
+{
+	int maxrows = utils::max(1, WAVEIMP_MAXTHREADS / bw);
+	if (forced > 0)
+	{
+		return utils::min(forced, maxrows);
+	}
+	if (nbl > nsm)
+	{
+		return utils::max(1, utils::min(nfreq, 256 / bw));
+	}
+	return utils::max(1, utils::min(nfreq, maxrows));
+}
+
 /**
  * @brief Implicit update of all the blocks of one level for one sweep (GPU).
  *
- * One thread block per model block, blockDim = (blkwidth, R) with R <= nfreq (WaveImplicitLevelThreads) and
- * blkwidth*blkwidth WaveSrcCell<T> of dynamic shared memory. The cells are processed in upwind order by diagonals
+ * One thread block per model block, blockDim = (blkwidth, R) with R frequency rows (any R >= 1, see
+ * WaveImplicitLevelRows; blkwidth*R <= WAVEIMP_MAXTHREADS) and blkwidth*blkwidth WaveSrcCell<T> of dynamic shared memory.
+ * __launch_bounds__(WAVEIMP_MAXTHREADS) caps the registers at 65536/512 = 128 per thread (the compiler otherwise uses
+ * about 150, which leaves room for only one 256 thread block per multiprocessor; 128 fit two, without spills). The cells are processed in upwind order by diagonals
  * (wavefront) and the frequencies are pipelined: at step t, thread (p, r) updates the frequencies j = r, r + R, ...
  * of the cell at position p of the diagonal d = t - j (WaveImplicitFreq). Frequency j of a cell only depends on
  * frequency j - 1 of the same cell (step t - 1) and on frequency j of its upwind neighbours (diagonal d - 1, step t - 1),
@@ -919,7 +948,7 @@ template int WaveImplicitCPU<double>(Param XParam, WaveParam XWaveParam, double 
  * instead of (2*blkwidth - 1) * nfreq. The source integrals of a cell are calculated at its first step (frequency 0)
  * and kept in shared memory for its other frequencies.
  */
-template <class T> __global__ void __launch_bounds__(256) WaveImplicitLevelGPU(Param XParam, WaveImpCoef<T> ic, WaveSrcCoef<T> cf, int sweep, int qs, int ql, T invdt, int* blks, BlockP<T> XBlock, WaveModel<T> XWave)
+template <class T> __global__ void __launch_bounds__(WAVEIMP_MAXTHREADS) WaveImplicitLevelGPU(Param XParam, WaveImpCoef<T> ic, WaveSrcCoef<T> cf, int sweep, int qs, int ql, T invdt, int* blks, BlockP<T> XBlock, WaveModel<T> XWave)
 {
 	extern __shared__ __align__(16) unsigned char wimpsmem[];
 	WaveSrcCell<T>* ssc = reinterpret_cast<WaveSrcCell<T>*>(wimpsmem);
@@ -1061,8 +1090,13 @@ template <class T> int WaveImplicitGPU(Param XParam, WaveParam XWaveParam, doubl
 	};
 	convcheck();
 
-	// Level kernel: blkwidth threads along the cell diagonal x R frequency rows (see WaveImplicitLevelGPU)
-	dim3 blockDimL(bw, utils::max(1, utils::min(XWaveParam.nfreq, 256 / bw)), 1);
+	// Level kernel: blkwidth threads along the cell diagonal x R frequency rows, R chosen per level from its number of
+	// blocks and the number of multiprocessors (WaveImplicitLevelRows)
+	int dev = 0, nsm = 1;
+	CUDA_CHECK(cudaGetDevice(&dev));
+	CUDA_CHECK(cudaDeviceGetAttribute(&nsm, cudaDevAttrMultiProcessorCount, dev));
+	const char* rowsenv = getenv("BG_WAVEIMP_ROWS");
+	int forcedrows = (rowsenv != nullptr) ? atoi(rowsenv) : 0;
 	size_t smemL = size_t(bw) * size_t(bw) * sizeof(WaveSrcCell<T>);
 
 	int it;
@@ -1089,6 +1123,7 @@ template <class T> int WaveImplicitGPU(Param XParam, WaveParam XWaveParam, doubl
 				fillHaloGPU(XParamL, XBlockL, XWave.action.N);
 
 				dim3 gridDimL(nbl, 1, 1);
+				dim3 blockDimL(bw, WaveImplicitLevelRows(nbl, nsm, bw, XWaveParam.nfreq, forcedrows), 1);
 				WaveImplicitLevelGPU <<< gridDimL, blockDimL, smemL >>> (XParam, ic, cf, s, XWaveParam.qstart[s], XWaveParam.qlen[s], invdt, XWave.imp.order[s] + l0, XModel.blocks, XWave);
 			}
 		}
