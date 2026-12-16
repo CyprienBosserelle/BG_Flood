@@ -50,12 +50,16 @@ template <class T> void MainLoop(Param &XParam, WaveParam& XWaveParam, Forcing<f
 	//Define some useful variables 
 	Initmeanmax(XParam, XLoop, XModel, XModel_g);
 
-	// Implicit wave model: first wave update at the start of the simulation (before the initial output) for a
+	// Implicit wave models: first wave update at the start of the simulation (before the initial output) for a
 	// stationary run or a warm start (stationary first update, the following updates are nonstationary)
-	if (XWaveParam.wavemodel == 1 && (XWaveParam.wavestationary || XWaveParam.wavewarmstart))
+	if (WaveIsImplicit(XWaveParam) && (XWaveParam.wavestationary || XWaveParam.wavewarmstart))
 	{
 		double dtsave = XLoop.dt;
 		XLoop.dt = 0.0;
+		if (XWaveParam.wavemodel == 4)
+		{
+			updateforcing(XParam, XLoop, XForcing); // wind and boundary maps at the start of the simulation
+		}
 		WaveStep(XParam, XWaveParam, XLoop, XForcing, XModel, XModel_g, XWave, XWave_g);
 		XLoop.dt = dtsave;
 	}
@@ -220,7 +224,7 @@ template <class T> void WaveUpdateMedium(Param XParam, WaveParam XWaveParam, dou
 		WavePrepCPU(XParamW, XWaveParam, tadv, WaveLightModel(XModel), XWave);
 	}
 	// The implicit solver is unconditionally stable: its time step is the coupling interval
-	XWave.clock.dtmax = (XWaveParam.wavemodel == 1) ? XWaveParam.dtcouple : WaveDtmax(XParam, XWaveParam, XModel, XModel_g, XWave, XWave_g);
+	XWave.clock.dtmax = WaveIsImplicit(XWaveParam) ? XWaveParam.dtcouple : WaveDtmax(XParam, XWaveParam, XModel, XModel_g, XWave, XWave_g);
 	XWave.clock.mediumready = true;
 }
 template void WaveUpdateMedium<float>(Param XParam, WaveParam XWaveParam, double tadv, Model<float>& XModel, Model<float>& XModel_g, WaveModel<float>& XWave, WaveModel<float>& XWave_g);
@@ -258,15 +262,18 @@ template <class T> void WaveStep(Param XParam, WaveParam XWaveParam, Loop<T>& XL
 	}
 
 	double tadv = tend - XWave.clock.totaltime;
-	if (tadv <= 0.0 && !(XWaveParam.wavemodel == 1 && XWave.clock.nstep == 0))
+	if (tadv <= 0.0 && !(WaveIsImplicit(XWaveParam) && XWave.clock.nstep == 0))
 	{
 		return;
 	}
 
 	//============================================
-	// Implicit solver (wavemodel = 1): one implicit solution at the coupling time (loose coupling)
-	if (XWaveParam.wavemodel == 1)
+	// Implicit solvers (wavemodel = 1 and 4): one implicit solution at the coupling time (loose coupling)
+	if (WaveIsImplicit(XWaveParam))
 	{
+		const bool snap = XWaveParam.wavemodel == 4;
+		// the SnapWave-like solver can give the wave force directly (from the breaking dissipation)
+		const bool doforce = XParam.flowmodel && XWaveParam.waveflowcoupling && !(snap && XWaveParam.snapforce == 0);
 		WaveUpdateMedium(XParam, XWaveParam, XParam.flowmodel ? tadv : 0.0, XModel, XModel_g, XWave, XWave_g);
 
 		if (XWaveParam.dtcouple > 0.0)
@@ -295,13 +302,16 @@ template <class T> void WaveStep(Param XParam, WaveParam XWaveParam, Loop<T>& XL
 		if (XParam.GPUDEVICE >= 0)
 		{
 			Model<T> XModelW_g = WaveLightModel(XModel_g);
-			niter = WaveImplicitGPU(XParamW, XWaveParamS, tadv, tend, XForcing, XModelW_g, XWave_g, convpct);
+			niter = snap ? WaveSnapGPU(XParamW, XWaveParamS, tend, XForcing, XModelW_g, XWave_g, convpct) : WaveImplicitGPU(XParamW, XWaveParamS, tadv, tend, XForcing, XModelW_g, XWave_g, convpct);
 			tsolve = std::chrono::duration<double>(std::chrono::steady_clock::now() - tsolve0).count();
 			dim3 blockDim(XParam.blkwidth, XParam.blkwidth, 1);
 			dim3 gridDim(XParam.nblk, 1, 1);
-			CalcWaveBulkGPU <<< gridDim, blockDim, 0 >>> (XParamW, XWaveParam, WaveSrcCoefMake<T>(XParamW, XWaveParam), XModelW_g.blocks, XModelW_g.evolv, XModelW_g.zb, XWave_g);
-			CUDA_CHECK(cudaGetLastError());
-			if (XParam.flowmodel && XWaveParam.waveflowcoupling)
+			if (!snap)
+			{
+				CalcWaveBulkGPU <<< gridDim, blockDim, 0 >>> (XParamW, XWaveParam, WaveSrcCoefMake<T>(XParamW, XWaveParam), XModelW_g.blocks, XModelW_g.evolv, XModelW_g.zb, XWave_g);
+				CUDA_CHECK(cudaGetLastError());
+			}
+			if (doforce)
 			{
 				WaveForceGPU(XParamW, XWaveParam, XModelW_g.blocks, XWave_g);
 			}
@@ -309,10 +319,17 @@ template <class T> void WaveStep(Param XParam, WaveParam XWaveParam, Loop<T>& XL
 		else
 		{
 			Model<T> XModelW = WaveLightModel(XModel);
-			niter = WaveImplicitCPU(XParamW, XWaveParamS, tadv, tend, XForcing, XModelW, XWave, convpct);
+			niter = snap ? WaveSnapCPU(XParamW, XWaveParamS, tend, XForcing, XModelW, XWave, convpct) : WaveImplicitCPU(XParamW, XWaveParamS, tadv, tend, XForcing, XModelW, XWave, convpct);
 			tsolve = std::chrono::duration<double>(std::chrono::steady_clock::now() - tsolve0).count();
-			CalcWaveBulkCPU(XParamW, XWaveParam, XModelW, XWave);
-			if (XParam.flowmodel && XWaveParam.waveflowcoupling)
+			if (snap)
+			{
+				WaveSnapBulkCPU(XParamW, XWaveParam, XModelW.blocks, XWave);
+			}
+			else
+			{
+				CalcWaveBulkCPU(XParamW, XWaveParam, XModelW, XWave);
+			}
+			if (doforce)
 			{
 				WaveForceCPU(XParamW, XWaveParam, XModelW.blocks, XWave);
 			}
@@ -320,7 +337,7 @@ template <class T> void WaveStep(Param XParam, WaveParam XWaveParam, Loop<T>& XL
 		XWave.clock.dt = tadv;
 		XWave.clock.totaltime = tend;
 		XWave.clock.nstep++;
-		log("\nWave model (implicit, " + std::string(XWaveParamS.wavestationary ? "stationary" : "nonstationary") + std::string((XWaveParam.wavewarmstart && firstupdate) ? ", warm start" : "") + ") at t=" + std::to_string(tend) + " s: " + std::to_string(niter) + " iterations, " + std::to_string(convpct) + "% of the wet cells converged, solver wall time " + std::to_string(tsolve) + " s (" + std::to_string(tsolve / utils::max(niter, 1)) + " s per iteration)");
+		log("\nWave model (" + std::string(snap ? "SnapWave-like, " : "implicit, ") + std::string(XWaveParamS.wavestationary ? "stationary" : "nonstationary") + std::string((XWaveParam.wavewarmstart && firstupdate) ? ", warm start" : "") + ") at t=" + std::to_string(tend) + " s: " + std::to_string(niter) + " iterations, " + std::to_string(convpct) + "% of the wet cells converged, solver wall time " + std::to_string(tsolve) + " s (" + std::to_string(tsolve / utils::max(niter, 1)) + " s per iteration)");
 		return;
 	}
 

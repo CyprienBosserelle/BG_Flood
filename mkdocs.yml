@@ -73,6 +73,7 @@ nav:
       - 'Wave models': 'modules/Waves.md'
       - 'Spectral wave models': 'modules/WaveSpectral.md'
       - 'Wave group model': 'modules/WaveGroups.md'
+      - 'SnapWave-like wave model': 'modules/WaveSnap.md'
       - 'Wave-flow coupling': 'modules/WaveCoupling.md'
   - References: 'References.md'
   #- Examples : 

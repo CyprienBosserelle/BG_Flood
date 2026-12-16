@@ -20,6 +20,7 @@
 #include "WaveCPU.h"
 #include "WaveGPU.h"
 #include "WaveImplicit.h"
+#include "WaveSnap.h"
 #include "WaveSource.h"
 
 template <class T> void MainLoop(Param& XParam, Forcing<float> XForcing, Model<T>& XModel, Model<T>& XModel_g);

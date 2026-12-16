@@ -141,7 +141,7 @@ BG_flood user interface consists in a text file (`BG_param.txt` by default), ass
 ### Wave model switches
 |_Reference_|_Keys_|_default_|_Explanation_|
 |---|---|---|---|
-|wavemodel| wavemodel , runwave , wave , waves | 0|Spectral wave model (0: off, flow only [Default], 1: implicit SWAN-like solver (four-sweep Gauss-Seidel, unconditionally stable) run every dtcouple seconds (loose coupling, e.g. every 10 min to 1 h of model time), 2: explicit solver run every flow time step or every dtcouple (tight coupling), 3: wave group resolving model (XBeach surfbeat like): explicit solver with a single representative period, run every flow time step, wave groups and bound infragravity waves generated at the boundary (wave boundary type 3) and a roller model). "wavemodel = true" is the same as 1. The flow model can be turned off using "flowmodel = false"|
+|wavemodel| wavemodel , runwave , wave , waves | 0|Spectral wave model (0: off, flow only [Default], 1: implicit SWAN-like solver (four-sweep Gauss-Seidel, unconditionally stable) run every dtcouple seconds (loose coupling, e.g. every 10 min to 1 h of model time), 2: explicit solver run every flow time step or every dtcouple (tight coupling), 3: wave group resolving model (XBeach surfbeat like): explicit solver with a single representative period, run every flow time step, wave groups and bound infragravity waves generated at the boundary (wave boundary type 3) and a roller model, 4: SnapWave-like solver: stationary directional energy balance with a single representative period, implicit along the wave rays, run every dtcouple seconds). "wavemodel = true" is the same as 1. The flow model can be turned off using "flowmodel = false"|
 |wavecurrent| wavecurrent , wavecurrentinteraction | true|Include wave-current interaction (Doppler shift and current refraction) using the flow model velocities u,v|
 |wavewaterlevel| wavewaterlevel , wavedepth | true|Use the flow model water depth (h) for wave propagation. If false the depth is calculated using zsinit (or 0.0) and zb|
 |waveflowcoupling| waveflowcoupling , wavecoupling , waveforcing | true|Feed the wave forces (radiation stress gradient) back to the flow model (only relevant when both models are running)|
@@ -167,15 +167,15 @@ BG_flood user interface consists in a text file (`BG_param.txt` by default), ass
 |---|---|---|---|
 |wavedt| wavedt , dtwave | 0.0|Wave model time step in s. If 0.0 (default) the time step is calculated based on waveCFL|
 |waveCFL| waveCFL , CFLwave | 0.5|Courant-Friedrichs-Lewy criterium for the explicit wave propagation (between 0 and 1)|
-|dtcouple| dtcouple , wavedtcouple , couplinginterval | 0.0|Coupling interval (s) between the wave and the flow model: the wave model is updated every dtcouple seconds of model time (with the flow depth and currents at that time) and the wave field is kept until the next update. For wavemodel = 2, 0.0 (default) means every flow time step. For wavemodel = 1, 0.0 means 600 s (10 min). In wave only simulations this is the wave time step of the implicit solver|
+|dtcouple| dtcouple , wavedtcouple , couplinginterval | 0.0|Coupling interval (s) between the wave and the flow model: the wave model is updated every dtcouple seconds of model time (with the flow depth and currents at that time) and the wave field is kept until the next update. For wavemodel = 2, 0.0 (default) means every flow time step. For wavemodel = 1 and 4, 0.0 means 600 s (10 min). In wave only simulations this is the wave time step of the implicit solver|
 |wavestationary| wavestationary , wavestat , stationary | true|(wavemodel = 1 only) true: stationary solution at each coupling time (SWAN MODE STATIONARY) [Default], false: nonstationary solution with an implicit (backward Euler) time step equal to the coupling interval (SWAN MODE NONSTATIONARY)|
 |wavecdd| wavecdd , cdd | 1.0|(wavemodel = 1 only) Blending of central (0) and first order upwind (1) differences for the refraction (SWAN CDD). 1 (first order upwind) [Default] is the most robust, the SWAN default is 0.5 (less diffusive but not suited to very narrow directional spectra)|
 |wavecss| wavecss , css | 1.0|(wavemodel = 1 only) Blending of central (0) and first order upwind (1) differences for the frequency shift (SWAN CSS). 1 (first order upwind) [Default] is the most robust, the SWAN default is 0.5 (can slow down the convergence with strong currents)|
 |wavewarmstart| wavewarmstart , wavestatinit , warmstart | false|(wavemodel = 1 only) Warm start: the first wave update (at the start of the simulation) is a stationary solution and all the following updates are nonstationary (implies wavestationary = false)|
-|wavemaxiter| wavemaxiter , mxitst , wavemaxiteration | 50|(wavemodel = 1 only) Maximum number of iterations (each iteration is 4 sweeps) of the implicit solver per coupling (SWAN MXITST)|
-|wavedrel| wavedrel , drel | 0.01|(wavemodel = 1 only) Convergence criterion: relative change of Hs between 2 iterations (SWAN DREL)|
-|wavedhabs| wavedhabs , dhabs | 0.005|(wavemodel = 1 only) Convergence criterion: absolute change of Hs (m) between 2 iterations (SWAN DHABS)|
-|wavenpnts| wavenpnts , npnts | 99.5|(wavemodel = 1 only) Convergence criterion: percentage of wet cells where the Hs criteria must be met to stop the iterations (SWAN NPNTS)|
+|wavemaxiter| wavemaxiter , mxitst , wavemaxiteration | 50|(wavemodel = 1 and 4) Maximum number of iterations (each iteration is 4 sweeps) of the implicit solver per coupling (SWAN MXITST)|
+|wavedrel| wavedrel , drel | 0.01|(wavemodel = 1 and 4) Convergence criterion: relative change of Hs between 2 iterations (SWAN DREL)|
+|wavedhabs| wavedhabs , dhabs | 0.005|(wavemodel = 1 and 4) Convergence criterion: absolute change of Hs (m) between 2 iterations (SWAN DHABS)|
+|wavenpnts| wavenpnts , npnts | 99.5|(wavemodel = 1 and 4) Convergence criterion: percentage of wet cells where the Hs criteria must be met to stop the iterations (SWAN NPNTS)|
 |wavedepthmin| wavedepthmin , depmin , depthmin | 0.05|Minimum water depth (m) for the wave model. Cells with h < wavedepthmin are considered dry for the wave model (SWAN DEPMIN)|
 
 ### Physics (source terms)
@@ -184,7 +184,7 @@ BG_flood user interface consists in a text file (`BG_param.txt` by default), ass
 |windinput| windinput , wavewindinput | 1|Wind input formulation (0: off, 1: Komen et al. (1984) / Snyder (1981) [Default]). Uses the flow model wind forcing ("Wind" keyword), turned off if no wind is given|
 |rhoair| rhoair , waverhoair | 1.225|Air density (kg/m3) used by the wind input|
 |lineargrowth| lineargrowth , agrow | true|Cavaleri & Malanotte-Rizzoli (1981) linear growth term (SWAN AGROW). On by default so that waves can grow from a calm sea (the exponential wind input is proportional to the existing energy)|
-|whitecapping| whitecapping , wcap | -1|Whitecapping formulation (0: off, 1: Komen et al. 1984). Default (-1): 1 for wavemodel 1 and 2, 0 for wavemodel 3|
+|whitecapping| whitecapping , wcap | -1|Whitecapping formulation (0: off, 1: Komen et al. 1984). Default (-1): 1 for wavemodel 1 and 2, 0 for wavemodel 3 and 4|
 |cds| cds , wccds | 2.36e-5|Komen whitecapping rate coefficient (SWAN cds2)|
 |stpm| stpm , wcstpm | 3.02e-3|Komen Pierson-Moskowitz steepness (SWAN stpm)|
 |powst| powst , wcpowst | 2.0|Komen power of steepness normalized with PM steepness (SWAN powst)|
@@ -196,12 +196,12 @@ BG_flood user interface consists in a text file (`BG_param.txt` by default), ass
 |triads| triads , triad | 0|Triad formulation (0: off [Default], 1: Lumped Triad Approximation (LTA) - not implemented yet)|
 |trfac|trfac| 0.8|LTA proportionality coefficient (SWAN trfac)|
 |cutfr|cutfr| 2.5|LTA maximum frequency as a factor of the mean frequency (SWAN cutfr)|
-|breaking| breaking , wavebreaking | -1|Depth induced breaking formulation (0: off, 1: Battjes & Janssen (1978), 2: Roelvink (1993) for wave groups). Default (-1): 1 for wavemodel 1 and 2, 2 for wavemodel 3|
+|breaking| breaking , wavebreaking | -1|Depth induced breaking formulation (0: off, 1: Battjes & Janssen (1978), 2: Roelvink (1993) for wave groups, 3: Baldock et al. (1998) (wavemodel = 4 only)). Default (-1): 1 for wavemodel 1 and 2, 2 for wavemodel 3, 3 for wavemodel 4|
 |alphabr| alphabr , breakingalpha | 1.0|Breaking dissipation proportionality coefficient (SWAN alpha)|
 |gammabr| gammabr , breakinggamma , breakerindex | 0.73|Breaker index Hmax/d (SWAN gamma) for breaking = 1|
 |gammaroe| gammaroe , gammaxb | 0.55|Breaker index Hmax/d for the Roelvink (1993) breaking (breaking = 2, XBeach gamma, with H = Hrms)|
 |nroe| nroe , nxb | 10.0|Power of the Roelvink (1993) breaking Qb = 1 - exp(-(Hrms/Hmax)^nroe) (XBeach n)|
-|wavefriction| wavefriction , wavebotfriction | 1|Bottom friction formulation (0: off, 1: JONSWAP (Hasselmann et al. 1973) [Default], 2: Collins (1972))|
+|wavefriction| wavefriction , wavebotfriction | -1|Bottom friction formulation (0: off, 1: JONSWAP (Hasselmann et al. 1973), 2: Collins (1972), 3: constant friction factor snapfw (wavemodel = 4 only)). Default (-1): 1 for wavemodel 1, 2 and 3, 3 for wavemodel 4|
 |cfjon| cfjon , wavecfjon | 0.038|JONSWAP bottom friction coefficient in m2/s3 (SWAN default 0.038, WW3 SBT1 0.067)|
 |cfw| cfw , wavecfw | 0.015|Collins friction coefficient|
 |kn| kn , wavekn | 0.05|Madsen equivalent roughness length (m)|
@@ -213,13 +213,29 @@ BG_flood user interface consists in a text file (`BG_param.txt` by default), ass
 |---|---|---|---|
 |roller| roller , waveroller | true|Roller energy balance (Svendsen 1984, as in XBeach): the breaking dissipation feeds the roller, which adds to the radiation stresses (wavemodel = 3 only)|
 |rollerbeta| rollerbeta , beta | 0.10|Slope of the breaking wave front used for the roller dissipation (XBeach beta)|
-|wavetrep| wavetrep , trep | 0.0|Representative wave period (s) of the group resolving model. 0 (default): Tm-1,0 of the spectrum of the first wave group boundary (type 3)|
+|wavetrep| wavetrep , trep | 0.0|Representative wave period (s) of the single period models (wavemodel = 3 and 4). 0 (default): wavemodel 3: Tm-1,0 of the spectrum of the first wave group boundary (type 3), wavemodel 4: mean peak period of the JONSWAP boundaries (type 2) at the time of the wave update|
 |wavegrouptrec| wavegrouptrec , grouptrec | 3600.0|Duration (s) of the random wave group realisation at the boundary (the frequency resolution of the components is 1/wavegrouptrec, the time series repeats after this time)|
 |wavegroupflo| wavegroupflo , groupflo | 0.5|Lowest frequency of the wave components as a fraction of the peak frequency. It is also the highest frequency of the bound infragravity wave|
 |wavegroupfhi| wavegroupfhi , groupfhi | 2.5|Highest frequency of the wave components as a fraction of the peak frequency|
 |waveseed| waveseed , randomseed | 1|Seed of the random phases and directions of the wave components (same seed: same wave groups)|
 |wavedtbc| wavedtbc , dtbc | 1.0|Interval (s) between two evaluations of the wave group envelope at the boundary (linear interpolation in between). 0: every wave time step|
 |waveboundig| waveboundig , boundig , waveig | true|Add the bound infragravity wave to the flow boundary water level (flow boundaries of type 2 or 3, type 3 absorbing-generating recommended) along the wave group boundaries|
+
+### SnapWave-like solver (wavemodel = 4)
+|_Reference_|_Keys_|_default_|_Explanation_|
+|---|---|---|---|
+|snapgamma| snapgamma , gammabaldock | 0.7|(wavemodel = 4 only) Breaker index Hmax/d of the Baldock et al. (1998) breaking (SnapWave gamma, with H = Hrms). The proportionality coefficient is alphabr|
+|snapgammax|snapgammax| 0.6|(wavemodel = 4 only) Maximum Hrms/d: the dissipation rate increases (and the wind waves are limited) above this value (SnapWave gammax)|
+|snapfw|snapfw| 0.01|(wavemodel = 4 only) Bottom friction factor (SnapWave fw)|
+|snapfwcutoff| snapfwcutoff , fwcutoff | 200.0|(wavemodel = 4 only) Depth (m) above which the bottom friction is neglected (SnapWave fwcutoff)|
+|snaprefrac| snaprefrac , upwindref | 0|(wavemodel = 4 only) Refraction scheme (0: central differences, gradually replaced by upwind where the waves turn by more than one direction bin per cell [Default], 1: first order upwind everywhere (more diffusive))|
+|snaprefmax|snaprefmax| 0.5|(wavemodel = 4 only) Maximum refraction (rad) over one cell. Where the bed slope is too steep for the resolution, the linear refraction formula turns the waves too much, even backwards. 0: no limit (as SnapWave)|
+|snapforce|snapforce| 0|(wavemodel = 4 only) Wave force on the flow (0: from the breaking dissipation, Dbr k/sigma in the wave direction [Default] (as SnapWave), 1: radiation stress gradients (as the other engines))|
+|snapdt|snapdt| 36000.0|(wavemodel = 4 only) Pseudo time step (s) of the stationary iterations (SnapWave dt)|
+|snapmwind| snapmwind , mwind | 2|(wavemodel = 4 only) Power of the cosine directional distribution of the wind input (SnapWave mwind)|
+|snapig|snapig| false|(wavemodel = 4 only) Infragravity wave energy balance (SnapWave ig): the infragravity energy grows by shoaling of the incident waves and is dissipated by friction and breaking. Gives the output Hig. The infragravity waves have no effect on the flow|
+|snapalphaig| snapalphaig , shinc2ig | 0.8|(wavemodel = 4 only) Coefficient of the infragravity energy source (SnapWave shinc2ig)|
+|snapfwig| snapfwig , fwig | 0.015|(wavemodel = 4 only) Bottom friction factor of the infragravity waves (SnapWave fwig)|
 
 ### Initial conditions
 |_Reference_|_Keys_|_default_|_Explanation_|

@@ -63,6 +63,13 @@ template <class T> void InitWaveImplicit(Param XParam, WaveParam& XWaveParam, Fo
 	// Direction bins of each sweep quadrant (contiguous in theta, the directions on the axes belong to 2 quadrants)
 	for (int s = 0; s < 4; s++)
 	{
+		if (XWaveParam.wavemodel == 4)
+		{
+			// SnapWave-like solver (WaveSnap.cu): all the directions are updated in each sweep
+			XWaveParam.qstart[s] = 0;
+			XWaveParam.qlen[s] = nd;
+			continue;
+		}
 		double sx = WaveSweepSx(s), sy = WaveSweepSy(s);
 		std::vector<bool> inq(nd);
 		int n = 0;
@@ -811,6 +818,8 @@ template <class T> void WaveImplicitBndCPU(Param XParam, WaveParam XWaveParam, d
 		}
 	}
 }
+template void WaveImplicitBndCPU<float>(Param XParam, WaveParam XWaveParam, double time, Forcing<float> XForcing, BlockP<float> XBlock, WaveModel<float> XWave);
+template void WaveImplicitBndCPU<double>(Param XParam, WaveParam XWaveParam, double time, Forcing<float> XForcing, BlockP<double> XBlock, WaveModel<double> XWave);
 
 
 /**
@@ -1040,24 +1049,12 @@ template __global__ void WaveImplicitBndGPU<double>(Param XParam, WaveParam XWav
 
 
 /**
- * @brief Implicit solver (GPU). Same algorithm as WaveImplicitCPU.
+ * @brief Boundary values (incoming action density on the boundary faces) at a given time (GPU).
  */
-template <class T> int WaveImplicitGPU(Param XParam, WaveParam XWaveParam, double tadv, double time, Forcing<float> XForcing, Model<T> XModel, WaveModel<T> XWave, double& convpct)
+template <class T> void WaveImplicitBndAllGPU(Param XParam, WaveParam XWaveParam, double time, const Forcing<float>& XForcing, BlockP<T> XBlock, WaveModel<T> XWave)
 {
-	int bw = XParam.blkwidth;
-	int nspec = XWaveParam.nspec;
-	T invdt = (XWaveParam.wavestationary || tadv <= 0.0) ? T(0.0) : T(1.0 / tadv);
-	dim3 blockDim(bw, bw, 1);
-	dim3 gridDim(XParam.nblk, 1, 1);
-
-	CUDA_CHECK(cudaMemcpy(XWave.action_o.N, XWave.action.N, size_t(nspec) * size_t(XWaveParam.specstride) * sizeof(T), cudaMemcpyDeviceToDevice));
-
-	WaveImpCoef<T> ic = WaveImpCoefMake<T>(XParam, XWaveParam);
-	WaveSrcCoef<T> cf = WaveSrcCoefMake<T>(XParam, XWaveParam);
-
-	// Boundary values
 	T bndfac = T(WaveBndTaper(XParam, XWaveParam, time));
-	dim3 blockDimB(bw, 1, 1);
+	dim3 blockDimB(XParam.blkwidth, 1, 1);
 	for (int iseg = 0; iseg < XForcing.wavebndseg.size(); iseg++)
 	{
 		const wavebndsegment& seg = XForcing.wavebndseg[iseg];
@@ -1075,9 +1072,32 @@ template <class T> int WaveImplicitGPU(Param XParam, WaveParam XWaveParam, doubl
 			WaveJonswapNorm(XWaveParam.nfreq, XWaveParam.ndir, XWaveParam.dirsector, T(XWaveParam.dtheta), XWave.spec_h.sigma, XWave.spec_h.dsigma, XWave.spec_h.theta, T(Tp), T(Dir), T(Dspr), T(gamma), m0n, Dsumn);
 		}
 		dim3 gridDimB(nsl, 1, 1);
-		WaveImplicitBndGPU <<< gridDimB, blockDimB, 0 >>> (XParam, XWaveParam, XWave.imp.segslot[iseg], seg.type, interpmaps, T(Hs), T(Tp), T(Dir), T(Dspr), T(gamma), m0n, Dsumn, seg.Hs.GPU, seg.Tp.GPU, seg.Dir.GPU, seg.Dspr.GPU, bndfac, XModel.blocks, XWave);
+		WaveImplicitBndGPU <<< gridDimB, blockDimB, 0 >>> (XParam, XWaveParam, XWave.imp.segslot[iseg], seg.type, interpmaps, T(Hs), T(Tp), T(Dir), T(Dspr), T(gamma), m0n, Dsumn, seg.Hs.GPU, seg.Tp.GPU, seg.Dir.GPU, seg.Dspr.GPU, bndfac, XBlock, XWave);
 	}
 	CUDA_CHECK(cudaDeviceSynchronize());
+}
+template void WaveImplicitBndAllGPU<float>(Param XParam, WaveParam XWaveParam, double time, const Forcing<float>& XForcing, BlockP<float> XBlock, WaveModel<float> XWave);
+template void WaveImplicitBndAllGPU<double>(Param XParam, WaveParam XWaveParam, double time, const Forcing<float>& XForcing, BlockP<double> XBlock, WaveModel<double> XWave);
+
+
+/**
+ * @brief Implicit solver (GPU). Same algorithm as WaveImplicitCPU.
+ */
+template <class T> int WaveImplicitGPU(Param XParam, WaveParam XWaveParam, double tadv, double time, Forcing<float> XForcing, Model<T> XModel, WaveModel<T> XWave, double& convpct)
+{
+	int bw = XParam.blkwidth;
+	int nspec = XWaveParam.nspec;
+	T invdt = (XWaveParam.wavestationary || tadv <= 0.0) ? T(0.0) : T(1.0 / tadv);
+	dim3 blockDim(bw, bw, 1);
+	dim3 gridDim(XParam.nblk, 1, 1);
+
+	CUDA_CHECK(cudaMemcpy(XWave.action_o.N, XWave.action.N, size_t(nspec) * size_t(XWaveParam.specstride) * sizeof(T), cudaMemcpyDeviceToDevice));
+
+	WaveImpCoef<T> ic = WaveImpCoefMake<T>(XParam, XWaveParam);
+	WaveSrcCoef<T> cf = WaveSrcCoefMake<T>(XParam, XWaveParam);
+
+	// Boundary values
+	WaveImplicitBndAllGPU(XParam, XWaveParam, time, XForcing, XModel.blocks, XWave);
 
 	// Convergence: the numbers of wet and converged cells are counted on the GPU (2 integers copied back)
 	auto convcheck = [&]() {

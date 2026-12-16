@@ -15,6 +15,7 @@
 #include "WaveGPU.h"
 #include "InitialConditions.h"
 #include "WaveImplicit.h"
+#include "WaveSnap.h"
 #include "WaveGroup.h"
 
 template <class T> void InitWaveModel(Param XParam, WaveParam& XWaveParam, Forcing<float>& XForcing, Model<T>& XModel, WaveModel<T>& XWave);

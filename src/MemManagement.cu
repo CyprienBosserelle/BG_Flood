@@ -393,6 +393,7 @@ void AllocateCPU(int nblk, int blksize, WaveParam XWaveParam, WaveModel<T>& XWav
 	AllocateCPU(nblk, blksize, XWave.bulk.Qb);
 	AllocateCPU(nblk, blksize, XWave.bulk.Tmm10);
 	AllocateCPU(nblk, blksize, XWave.bulk.Dp);
+	AllocateCPU(nblk, blksize, XWave.bulk.Hig);
 
 	// Dissipation
 	AllocateCPU(nblk, blksize, XWave.dissip.Dbr);
@@ -421,7 +422,7 @@ void AllocateCPU(int nblk, int blksize, WaveParam XWaveParam, WaveModel<T>& XWav
 	AllocateCPU(nblk, blksize, XWave.medium.vwind);
 
 	// Propagation work arrays for a batch of nchunk bins (explicit solver only)
-	int nwork = (XWaveParam.wavemodel >= 2) ? XWaveParam.nchunk : 1;
+	int nwork = (!WaveIsImplicit(XWaveParam)) ? XWaveParam.nchunk : 1;
 	AllocateCPU(nblk * nwork, blksize, XWave.work.dNdx);
 	AllocateCPU(nblk * nwork, blksize, XWave.work.dNdy);
 	AllocateCPU(nblk * nwork, blksize, XWave.work.Fx);
@@ -1046,6 +1047,7 @@ void AllocateGPU(int nblk, int blksize, WaveParam XWaveParam, WaveModel<T>& XWav
 	AllocateGPU(nblk, blksize, XWave.bulk.Qb);
 	AllocateGPU(nblk, blksize, XWave.bulk.Tmm10);
 	AllocateGPU(nblk, blksize, XWave.bulk.Dp);
+	AllocateGPU(nblk, blksize, XWave.bulk.Hig);
 
 	// Dissipation
 	AllocateGPU(nblk, blksize, XWave.dissip.Dbr);
@@ -1074,7 +1076,7 @@ void AllocateGPU(int nblk, int blksize, WaveParam XWaveParam, WaveModel<T>& XWav
 	AllocateGPU(nblk, blksize, XWave.medium.vwind);
 
 	// Propagation work arrays for a batch of nchunk bins (explicit solver only)
-	int nwork = (XWaveParam.wavemodel >= 2) ? XWaveParam.nchunk : 1;
+	int nwork = (!WaveIsImplicit(XWaveParam)) ? XWaveParam.nchunk : 1;
 	AllocateGPU(nblk * nwork, blksize, XWave.work.dNdx);
 	AllocateGPU(nblk * nwork, blksize, XWave.work.dNdy);
 	AllocateGPU(nblk * nwork, blksize, XWave.work.Fx);

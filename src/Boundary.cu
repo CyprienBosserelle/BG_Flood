@@ -1,5 +1,8 @@
 ﻿#include "Boundary.h"
+// Included here and not in the header: WaveGroup.h includes (through Halo.h) headers that include
+// Boundary.h, so in the header it would be a circular include
 #include "WaveGroup.h"
+
 
 
 /**

@@ -31,6 +31,7 @@
  * Test 21 Implicit wave model (wavemodel = 1): refraction and shoaling, Neumann lateral boundaries, depth induced breaking
  * Test 22 Wave group model (wavemodel = 3): bound wave, wave group boundary, coupled run on a beach
  * Test 23 Wave forcing of the flow: wave set-up momentum balance
+ * Test 24 SnapWave-like wave model (wavemodel = 4): refraction, refined mesh, breaking, infragravity energy, wind growth, coupled run
  * Test 99 Run all the test with test number < 99.
 
  The following test are not independant, they are tools to check or debug a personnal case
@@ -386,9 +387,9 @@ template <class T> bool Testing(Param XParam, Forcing<float> XForcing, Model<T> 
 
 	}
 
-	if (mytest >= 20 && mytest <= 23)
+	if (mytest >= 20 && mytest <= 24)
 	{
-		/* Tests 20 to 23 are the wave model tests (see TestingWave.cu). Each case runs on the CPU and, if a GPU
+		/* Tests 20 to 24 are the wave model tests (see TestingWave.cu). Each case runs on the CPU and, if a GPU
 			is available, on the GPU (and the GPU results are compared with the CPU results).
 			Test 20: explicit spectral solver (wavemodel = 2): propagation front speed, uniformity with Neumann
 				lateral boundaries, shoaling against linear theory
@@ -397,9 +398,12 @@ template <class T> bool Testing(Param XParam, Forcing<float> XForcing, Model<T> 
 			Test 22: wave group resolving model (wavemodel = 3): bound wave transfer function (Longuet-Higgins and
 				Stewart), wave group boundary energy and groupiness, bound wave phase, coupled run on a beach
 			Test 23: wave forces on the flow: wave set-up momentum balance on a beach
+			Test 24: SnapWave-like solver (wavemodel = 4): refraction and shoaling (uniform and refined mesh), Neumann
+				lateral boundaries, breaking, friction and infragravity energy against a 1D balance, wind growth,
+				coupled run
 		*/
 		bool wavetest = false;
-		std::vector<std::string> wavetestname = { "Explicit wave model (wavemodel = 2)", "Implicit wave model (wavemodel = 1)", "Wave group model (wavemodel = 3)", "Wave forcing of the flow (wave set-up)" };
+		std::vector<std::string> wavetestname = { "Explicit wave model (wavemodel = 2)", "Implicit wave model (wavemodel = 1)", "Wave group model (wavemodel = 3)", "Wave forcing of the flow (wave set-up)", "SnapWave-like wave model (wavemodel = 4)" };
 		log("\t### " + wavetestname[mytest - 20] + " ###");
 		if (mytest == 20)
 		{
@@ -416,6 +420,10 @@ template <class T> bool Testing(Param XParam, Forcing<float> XForcing, Model<T> 
 		if (mytest == 23)
 		{
 			wavetest = WaveTestCoupling(XParam.GPUDEVICE);
+		}
+		if (mytest == 24)
+		{
+			wavetest = WaveTestSnap(XParam.GPUDEVICE);
 		}
 		result = wavetest ? "successful" : "failed";
 		log("\t\t" + wavetestname[mytest - 20] + " test: " + result);

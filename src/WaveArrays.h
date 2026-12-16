@@ -101,6 +101,8 @@ struct WaveBulkP
 	T* Urms;
 	/** Fraction of breaking waves (-) */
 	T* Qb;
+	/** Infragravity wave height 4 sqrt(m0_ig) (m) (wavemodel = 4 with snapig) */
+	T* Hig;
 };
 
 /**
@@ -248,6 +250,9 @@ struct WaveImplicitP
 	T* conv;
 	/** Numbers of wet and of converged cells, counted on the GPU (GPU only), size(2) */
 	int* convcount = nullptr;
+
+	/** Cell that fills each of the 4 corner halo cells of the blocks (wavemodel = 4, see InitWaveSnap), size(4*nblkmem) */
+	int* cornersrc = nullptr;
 };
 
 
@@ -302,7 +307,7 @@ struct WaveModel
 	// (halo, gradients, flux halo...) process a whole batch of bins in a single call / kernel launch.
 	BlockP<T> vblocks;
 
-	// Implicit solver (wavemodel = 1)
+	// Implicit solvers (wavemodel = 1 and 4)
 	WaveImplicitP<T> imp;
 
 	// 2D arrays

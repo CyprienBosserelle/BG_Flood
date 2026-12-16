@@ -51,9 +51,9 @@ template <class T> void InitWaveModel(Param XParam, WaveParam& XWaveParam, Forci
 		exit(1);
 	}
 
-	// 3 spectral arrays + 3 frequency arrays (k, cg, dsdd) + 4 batch work arrays + 34 2D arrays
-	double memMB = double(3 * nspecmem + (3 * size_t(XWaveParam.nfreq) + 4 * size_t(XWaveParam.wavemodel >= 2 ? XWaveParam.nchunk : 1) + 38) * size_t(XWaveParam.specstride)) * sizeof(T) / 1024.0 / 1024.0;
-	log("\tSpectral grid: " + std::to_string(XWaveParam.nfreq) + " frequencies x " + std::to_string(XWaveParam.ndir) + " directions; " + std::string(XWaveParam.wavemodel == 1 ? "implicit solver" : "explicit solver, " + std::to_string(XWaveParam.nchunk) + " bins propagated per batch") + "; Wave model memory: " + std::to_string(memMB) + " MB");
+	// 3 spectral arrays + 3 frequency arrays (k, cg, dsdd) + 4 batch work arrays + 35 2D arrays
+	double memMB = double(3 * nspecmem + (3 * size_t(XWaveParam.nfreq) + 4 * size_t(!WaveIsImplicit(XWaveParam) ? XWaveParam.nchunk : 1) + 39) * size_t(XWaveParam.specstride)) * sizeof(T) / 1024.0 / 1024.0;
+	log("\tSpectral grid: " + std::to_string(XWaveParam.nfreq) + " frequencies x " + std::to_string(XWaveParam.ndir) + " directions; " + std::string(XWaveParam.wavemodel == 4 ? "SnapWave-like solver" : XWaveParam.wavemodel == 1 ? "implicit solver" : "explicit solver, " + std::to_string(XWaveParam.nchunk) + " bins propagated per batch") + "; Wave model memory: " + std::to_string(memMB) + " MB");
 	if (XWaveParam.staticmedium)
 	{
 		log("\tStatic medium: the wave kinematics and time step are only calculated once");
@@ -84,9 +84,13 @@ template <class T> void InitWaveModel(Param XParam, WaveParam& XWaveParam, Forci
 
 	//==============================
 	// Implicit solver (sweep orders, boundary faces)
-	if (XWaveParam.wavemodel == 1)
+	if (WaveIsImplicit(XWaveParam))
 	{
 		InitWaveImplicit(XParam, XWaveParam, XForcing, XModel, XWave);
+	}
+	if (XWaveParam.wavemodel == 4)
+	{
+		InitWaveSnap(XParam, XWaveParam, XModel.blocks, XWave);
 	}
 
 	//==============================
@@ -101,10 +105,10 @@ template <class T> void InitWaveModel(Param XParam, WaveParam& XWaveParam, Forci
 	// Time keeping
 	XWave.clock.totaltime = XParam.totaltime;
 	// The implicit solver is first run at the first step (stationary solution at the start), then every dtcouple
-	XWave.clock.nextcoupletime = (XWaveParam.wavemodel == 1) ? XParam.totaltime : XParam.totaltime + XWaveParam.dtcouple;
+	XWave.clock.nextcoupletime = WaveIsImplicit(XWaveParam) ? XParam.totaltime : XParam.totaltime + XWaveParam.dtcouple;
 	XWave.clock.nstep = 0;
 	// The implicit solver is unconditionally stable: its time step is the coupling interval
-	XWave.clock.dtmax = (XWaveParam.wavemodel == 1) ? XWaveParam.dtcouple : CalcWavedtmaxCPU(XParam, XWaveParam, XModel, XWave);
+	XWave.clock.dtmax = WaveIsImplicit(XWaveParam) ? XWaveParam.dtcouple : CalcWavedtmaxCPU(XParam, XWaveParam, XModel, XWave);
 	XWave.clock.dt = XWave.clock.dtmax;
 
 	log("\tWave model initial (max) time step: " + std::to_string(XWave.clock.dtmax) + " s");
@@ -194,9 +198,13 @@ template <class T> void SetupWaveGPU(Param XParam, WaveParam XWaveParam, Forcing
 	XWave_g.clock = XWave.clock;
 	XWave_g.spec_h = XWave.spec;
 
-	if (XWaveParam.wavemodel == 1)
+	if (WaveIsImplicit(XWaveParam))
 	{
 		SetupWaveImplicitGPU(XParam, XWaveParam, XWave, XWave_g);
+	}
+	if (XWaveParam.wavemodel == 4)
+	{
+		SetupWaveSnapGPU(XParam, XWave, XWave_g);
 	}
 
 	// Virtual blocks for the batches of spectral bins
@@ -336,7 +344,7 @@ template <class T> void InitWaveConditions(Param XParam, WaveParam XWaveParam, M
 	FillCPU(nblkmem * nspec, blksize, T(0.0), XWave.action.N);
 	FillCPU(nblkmem * nspec, blksize, T(0.0), XWave.adv.dN);
 
-	std::vector<T*> arr2D = { XWave.bulk.Hs, XWave.bulk.Tm01, XWave.bulk.Tm02, XWave.bulk.Tp, XWave.bulk.Dir, XWave.bulk.Dspr, XWave.bulk.km, XWave.bulk.Urms, XWave.bulk.Qb, XWave.bulk.Tmm10, XWave.bulk.Dp,
+	std::vector<T*> arr2D = { XWave.bulk.Hs, XWave.bulk.Tm01, XWave.bulk.Tm02, XWave.bulk.Tp, XWave.bulk.Dir, XWave.bulk.Dspr, XWave.bulk.km, XWave.bulk.Urms, XWave.bulk.Qb, XWave.bulk.Tmm10, XWave.bulk.Dp, XWave.bulk.Hig,
 		XWave.dissip.Dbr, XWave.dissip.Dfr, XWave.dissip.Dwc,
 		XWave.force.Sxx, XWave.force.Sxy, XWave.force.Syy, XWave.force.Fx, XWave.force.Fy,
 		XWave.roller.Er, XWave.roller.Dr, XWave.roller.Ern, XWave.roller.cx, XWave.roller.cy,
@@ -349,7 +357,7 @@ template <class T> void InitWaveConditions(Param XParam, WaveParam XWaveParam, M
 		FillCPU(nblkmem, blksize, T(0.0), arr2D[ia]);
 	}
 	std::vector<T*> arrchunk = { XWave.work.dNdx, XWave.work.dNdy, XWave.work.Fx, XWave.work.Fy };
-	int nwork = (XWaveParam.wavemodel >= 2) ? XWaveParam.nchunk : 1;
+	int nwork = (!WaveIsImplicit(XWaveParam)) ? XWaveParam.nchunk : 1;
 	for (int ia = 0; ia < arrchunk.size(); ia++)
 	{
 		FillCPU(nblkmem * nwork, blksize, T(0.0), arrchunk[ia]);

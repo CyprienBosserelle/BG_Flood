@@ -12,13 +12,13 @@
 //GNU General Public License for more details.                                  //
 //////////////////////////////////////////////////////////////////////////////////
 
-// Wave model tests (Testing.cu tests 20 to 23). Each test writes a small case (bathymetry netcdf file, wave and flow
+// Wave model tests (Testing.cu tests 20 to 24). Each test writes a small case (bathymetry netcdf file, wave and flow
 // boundary files and a parameter file), runs it through the same steps as the main program (Readparamfile, readforcing,
 // sanity checks, mesh, initial conditions, wave model initialisation, GPU setup and MainLoop) and compares the result
 // with analytical solutions. If a GPU is available the cases are also run on the GPU and compared with the CPU results.
 
 #include "TestingWave.h"
-#include <functional>
+
 
 namespace
 {
@@ -151,6 +151,8 @@ template <class T> void WaveTestRun(const WaveTestCase& tc, int gpu, WaveTestRes
 		{
 			CopyGPUtoCPU(nb, bs, R.XWave.bulk.Hs, R.XWave_g.bulk.Hs);
 			CopyGPUtoCPU(nb, bs, R.XWave.bulk.Dir, R.XWave_g.bulk.Dir);
+			CopyGPUtoCPU(nb, bs, R.XWave.bulk.Tp, R.XWave_g.bulk.Tp);
+			CopyGPUtoCPU(nb, bs, R.XWave.bulk.Hig, R.XWave_g.bulk.Hig);
 			CopyGPUtoCPU(nb, bs, R.XWave.bulk.Qb, R.XWave_g.bulk.Qb);
 			CopyGPUtoCPU(nb, bs, R.XWave.dissip.Dbr, R.XWave_g.dissip.Dbr);
 			CopyGPUtoCPU(nb, bs, R.XWave.force.Sxx, R.XWave_g.force.Sxx);
@@ -282,8 +284,15 @@ template <class T> bool WaveTestCPUGPU(const WaveTestCase& tc, int gpu, std::fun
 		for (int n = 0; n < cmpvars.size(); n++)
 		{
 			const std::string& v = cmpvars[n];
-			const T* a = (v == "Hs") ? Rc.XWave.bulk.Hs : (v == "zs" ? Rc.XModel.evolv.zs : Rc.XWave.bulk.Dir);
-			const T* b = (v == "Hs") ? Rg.XWave.bulk.Hs : (v == "zs" ? Rg.XModel.evolv.zs : Rg.XWave.bulk.Dir);
+			auto var = [&v](WaveTestResult<T>& R) -> const T* {
+				if (v == "Hs") { return R.XWave.bulk.Hs; }
+				if (v == "zs") { return R.XModel.evolv.zs; }
+				if (v == "Tp") { return R.XWave.bulk.Tp; }
+				if (v == "Hig") { return R.XWave.bulk.Hig; }
+				return R.XWave.bulk.Dir;
+			};
+			const T* a = var(Rc);
+			const T* b = var(Rg);
 			double d = WaveTestMaxDiff(Rc.XParam, Rc.XModel.blocks, a, b);
 			ok = TWcheck(d <= tol, tc.name + ": CPU vs GPU max |difference| of " + v + " = " + TWfmt(d, 6) + " (tolerance " + TWfmt(tol, 6) + ")") && ok;
 		}
@@ -686,5 +695,230 @@ bool WaveTestCoupling(int gpu)
 		return c;
 	};
 	ok = WaveTestCPUGPU<float>(tc, gpu, check, { "zs" }, 0.005) && ok;
+	return ok;
+}
+
+
+//==============================================================================
+// Test 24: SnapWave-like solver (wavemodel = 4)
+//==============================================================================
+
+/**
+ * @brief Test 24: SnapWave-like stationary solver (wavemodel = 4)
+ *
+ * a) Refraction and shoaling of oblique waves (30 deg) on a planar slope against linear theory (Snell's law, conservation
+ *    of the energy flux), with 5 deg bins (with 10 deg bins the directional spectrum, narrowed by the refraction, is not
+ *    resolved near the shore: the direction error there is about 3 deg and decreases with the bin width); b) the same on a mesh refined in the shallow half (ray interpolation across the resolution levels).
+ * c) Uniform wave field over a flat bed with zero gradient (Neumann) lateral boundaries, oblique waves.
+ * d) Breaking (Baldock et al. 1998), bottom friction and infragravity wave energy on a beach against an independent 1D
+ *    integration of the energy balances.
+ * e) Wind growth: wave height and period against the fetch limited growth curves the source terms are derived from.
+ * f) Coupled run: the wave force of the breaking dissipation gives a positive set-up and no NaN, with wet and dry cells.
+ */
+bool WaveTestSnap(int gpu)
+{
+	bool ok = true;
+	const double T = 8.0, sig = 2.0 * pi / T;
+	const std::string base = "wavemodel = 4\ndtcouple = 600\nndir = 36\nendtime = 600\noutputtimestep = 600\n";
+
+	// a) and b) refraction and shoaling
+	for (int variant = 0; variant < 2; variant++)
+	{
+		WaveTestCase tc;
+		tc.name = variant == 0 ? "WaveTest24a" : "WaveTest24b";
+		tc.nx = 64; tc.ny = 64; tc.dx = 20.0;
+		const double L = tc.nx * tc.dx, th0 = 30.0;
+		auto hfun = [L](double x) { return 20.0 - 17.0 * x / L; };
+		tc.zb = [hfun](double x, double y) { return -hfun(x); };
+		tc.files = { { "WaveTest24_bnd.txt", TWbndline(1.0, T, 270.0 - th0, 10.0) } };
+		tc.params = std::string("wavemodel = 4\ndtcouple = 600\nndir = 72\nendtime = 600\noutputtimestep = 600\nflowmodel = false\nwaveleft = WaveTest24_bnd.txt,2\nbreaking = 0\nwavefriction = 0\noutvars = Hs,Dir\n")
+			+ (variant == 0 ? "" : "initlevel = 0\nminlevel = 0\nmaxlevel = 1\nAdaptation = Inrange,-10.0,0.0,zb\n");
+		auto check = [&](WaveTestResult<float>& R) {
+			bool c = true;
+			double c0 = sig / TWdisp(sig, hfun(0.0)), cg0 = TWcg(sig, hfun(0.0));
+			if (variant == 1)
+			{
+				int lmin = 99, lmax = -99;
+				for (int ibl = 0; ibl < R.XParam.nblk; ibl++)
+				{
+					int lev = R.XModel.blocks.level[R.XModel.blocks.active[ibl]];
+					lmin = std::min(lmin, lev);
+					lmax = std::max(lmax, lev);
+				}
+				c = TWcheck(lmax == lmin + 1, "24b mesh with 2 resolution levels (" + std::to_string(lmin) + " to " + std::to_string(lmax) + ")") && c;
+			}
+			for (double x : { 110.0, 510.0, 910.0, 1250.0 })
+			{
+				double h = hfun(x), cc = sig / TWdisp(sig, h);
+				double th = asin(sin(th0 * pi / 180.0) * cc / c0);
+				double Ha = sqrt(cg0 * cos(th0 * pi / 180.0) / (TWcg(sig, h) * cos(th)));
+				double Hs = WaveTestAt(R.XParam, R.XModel.blocks, R.XWave.bulk.Hs, x, 1100.0);
+				double thm = 270.0 - WaveTestAt(R.XParam, R.XModel.blocks, R.XWave.bulk.Dir, x, 1100.0);
+				c = TWcheck(fabs(thm - th * 180.0 / pi) < 2.0 && fabs(Hs / Ha - 1.0) < 0.03, tc.name.substr(8) + " x = " + TWfmt(x, 0) + " m: direction " + TWfmt(thm, 2) + " deg (Snell " + TWfmt(th * 180.0 / pi, 2) + "), Hs = " + TWfmt(Hs) + " m (theory " + TWfmt(Ha) + ")") && c;
+			}
+			return c;
+		};
+		ok = WaveTestCPUGPU<float>(tc, gpu, check, { "Hs", "Dir" }, 0.01) && ok;
+	}
+
+	// c) Neumann lateral boundaries
+	{
+		WaveTestCase tc;
+		tc.name = "WaveTest24c";
+		tc.nx = 64; tc.ny = 32; tc.dx = 20.0;
+		tc.zb = [](double x, double y) { return -15.0; };
+		tc.files = { { "WaveTest24_bnd.txt", TWbndline(1.0, T, 250.0, 20.0) } };
+		tc.params = base + "flowmodel = false\nwaveleft = WaveTest24_bnd.txt,2\nbreaking = 0\nwavefriction = 0\noutvars = Hs\nwaveaoibnd = 1\n";
+		auto check = [&](WaveTestResult<float>& R) {
+			double dmax = 0.0;
+			for (int j = 0; j < tc.ny; j++)
+			{
+				for (int i = 0; i < tc.nx; i += 4)
+				{
+					double Hs = WaveTestAt(R.XParam, R.XModel.blocks, R.XWave.bulk.Hs, tc.dx * (i + 0.5), tc.dx * (j + 0.5));
+					dmax = std::isnan(Hs) ? 1.0e9 : std::max(dmax, fabs(Hs - 1.0));
+				}
+			}
+			return TWcheck(dmax < 0.005, "24c uniform field of oblique waves over a flat bed, max |Hs - 1| = " + TWfmt(dmax, 5) + " m");
+		};
+		ok = WaveTestCPUGPU<float>(tc, gpu, check, { "Hs" }, 0.005) && ok;
+	}
+
+	// d) breaking, friction and infragravity energy
+	{
+		WaveTestCase tc;
+		tc.name = "WaveTest24d";
+		tc.nx = 256; tc.ny = 16; tc.dx = 2.5;
+		const double L = tc.nx * tc.dx, H0 = 1.5, gam = 0.7, gamx = 0.6, fw = 0.02, fwig = 0.015;
+		auto hfun = [L](double x) { return 10.0 - 9.5 * x / L; };
+		tc.zb = [hfun](double x, double y) { return -hfun(x); };
+		tc.files = { { "WaveTest24_bnd.txt", TWbndline(H0, T, 270.0, 2.0) } };
+		tc.params = base + "flowmodel = false\nwaveleft = WaveTest24_bnd.txt,2\nwaveaoibnd = 1\nsnapfw = 0.02\nsnapig = true\noutvars = Hs,Hig,Qb,Dbr\n";
+
+		// independent 1D solution (RK4): d(E cg)/dx = -(Dw + Df) - S, d(Eig cg)/dx = S - Dig
+		auto baldock = [](double per, double H, double Hm) { return H > 0.0 ? 0.28 / per * exp(-(Hm / H) * (Hm / H)) * (Hm * Hm + H * H) : 0.0; };
+		auto rhs = [&](double x, const double F[2], double dF[2]) {
+			double h = hfun(x), cg = TWcg(sig, h), k = TWdisp(sig, h), sigi = sig / 9.0, ki = TWdisp(sigi, h);
+			double E = F[0] / cg, Ei = F[1] / cg, Hr = sqrt(8.0 * E), H = std::min(Hr, gam * h);
+			double lim = std::max(1.0, Hr * Hr / (gamx * gamx * h * h));
+			double u = 0.5 * sig * H / sinh(k * h);
+			double DE = (baldock(T, H, gam * h) + 0.28 * fw * u * u * u / gW) * lim;
+			double dcg = (cg - TWcg(sig, hfun(x - 0.5))) / 0.5, slope = 9.5 / L;
+			double S = std::max(-0.8 * exp(-4.0 * sqrt(slope / sigi * sqrt(gW / h))) * dcg, 0.0) * E;
+			double Hi = sqrt(8.0 * Ei), Hmi = 0.88 / ki * tanh(gam * ki * h / 0.88);
+			double Di = fwig * 0.0361 * pow(gW / h, 1.5) * H * Ei + (Hi > 0.2 * Hmi ? baldock(7.0 * T, Hi, Hmi) : 0.0);
+			dF[0] = -DE - S;
+			dF[1] = S - Di;
+		};
+		auto check = [&](WaveTestResult<float>& R) {
+			bool c = true;
+			double x = 0.0, cg0 = TWcg(sig, hfun(0.0)), ds = 0.25;
+			double F[2] = { H0 * H0 / 16.0 * cg0, 0.01 * H0 * H0 / 16.0 * cg0 };
+			for (double xt : { 301.25, 451.25, 521.25, 561.25, 601.25 })
+			{
+				while (x < xt - 1.0e-9)
+				{
+					double k1[2], k2[2], k3[2], k4[2], G[2];
+					rhs(x, F, k1);
+					for (int n = 0; n < 2; n++) { G[n] = F[n] + ds / 2 * k1[n]; }
+					rhs(x + ds / 2, G, k2);
+					for (int n = 0; n < 2; n++) { G[n] = F[n] + ds / 2 * k2[n]; }
+					rhs(x + ds / 2, G, k3);
+					for (int n = 0; n < 2; n++) { G[n] = F[n] + ds * k3[n]; }
+					rhs(x + ds, G, k4);
+					for (int n = 0; n < 2; n++) { F[n] += ds / 6.0 * (k1[n] + 2.0 * k2[n] + 2.0 * k3[n] + k4[n]); }
+					x += ds;
+				}
+				double cgt = TWcg(sig, hfun(xt));
+				double Href = 4.0 * sqrt(F[0] / cgt), Hiref = 4.0 * sqrt(F[1] / cgt);
+				double Hs = WaveTestAt(R.XParam, R.XModel.blocks, R.XWave.bulk.Hs, xt, 20.0);
+				double Hig = WaveTestAt(R.XParam, R.XModel.blocks, R.XWave.bulk.Hig, xt, 20.0);
+				c = TWcheck(fabs(Hs / Href - 1.0) < 0.03 && fabs(Hig / Hiref - 1.0) < 0.05, "24d x = " + TWfmt(xt, 1) + " m (h = " + TWfmt(hfun(xt), 2) + " m): Hs = " + TWfmt(Hs) + " m (1D balance " + TWfmt(Href) + "), Hig = " + TWfmt(Hig) + " m (1D balance " + TWfmt(Hiref) + ")") && c;
+			}
+			return c;
+		};
+		ok = WaveTestCPUGPU<float>(tc, gpu, check, { "Hs", "Hig" }, 0.005) && ok;
+	}
+
+	// e) wind growth
+	{
+		WaveTestCase tc;
+		tc.name = "WaveTest24e";
+		tc.nx = 128; tc.ny = 16; tc.dx = 500.0;
+		const double U = 15.0;
+		tc.zb = [](double x, double y) { return -100.0; };
+		tc.files = { { "WaveTest24_wind.txt", "0.0 15.0 270.0\n100000.0 15.0 270.0\n" } };
+		tc.params = base + "flowmodel = false\nWind = WaveTest24_wind.txt\nwaveleft = 0\nwaveaoibnd = 1\noutvars = Hs,Tp\n";
+		auto check = [&](WaveTestResult<float>& R) {
+			bool c = true;
+			for (double x : { 10250.0, 30250.0, 60250.0 })
+			{
+				// the distribution of the wind input over the directions (cos^2) gives about 4/pi more energy than a single direction
+				double F = gW * x / (U * U);
+				double Ha = 0.00288 * pow(F, 0.45) * U * U / gW * sqrt(4.0 / pi), Ta = 0.459 * pow(F, 0.27) * U / gW;
+				double Hs = WaveTestAt(R.XParam, R.XModel.blocks, R.XWave.bulk.Hs, x, 4000.0);
+				double Tp = WaveTestAt(R.XParam, R.XModel.blocks, R.XWave.bulk.Tp, x, 4000.0);
+				c = TWcheck(fabs(Hs / Ha - 1.0) < 0.15 && fabs(Tp / Ta - 1.0) < 0.15, "24e fetch " + TWfmt(x / 1000.0, 1) + " km: Hs = " + TWfmt(Hs, 2) + " m (growth curve " + TWfmt(Ha, 2) + "), T = " + TWfmt(Tp, 2) + " s (growth curve " + TWfmt(Ta, 2) + ")") && c;
+			}
+			return c;
+		};
+		ok = WaveTestCPUGPU<float>(tc, gpu, check, { "Hs", "Tp" }, 0.01) && ok;
+	}
+
+	// f) coupled run
+	{
+		WaveTestCase tc;
+		tc.name = "WaveTest24f";
+		tc.nx = 64; tc.ny = 16; tc.dx = 10.0;
+		const double L = tc.nx * tc.dx;
+		tc.zb = [L](double x, double y) { return -6.0 + 7.0 * x / L; };
+		tc.files = { { "WaveTest24_bnd.txt", TWbndline(1.5, T, 270.0, 10.0) } };
+		tc.params = "wavemodel = 4\ndtcouple = 60\nndir = 36\nwaveleft = WaveTest24_bnd.txt,2\nwaveaoibnd = 1\ncf = 0.005\nwavebndtaper = 300\nendtime = 1800\noutputtimestep = 1800\noutvars = zs,h,Hs,Fwx\n";
+		auto check = [&](WaveTestResult<float>& R) {
+			bool c = true;
+			const Param& P = R.XParam;
+			const BlockP<float>& B = R.XModel.blocks;
+			c = TWcheck(WaveTestFinite(P, B, R.XModel.evolv.zs) && WaveTestFinite(P, B, R.XWave.bulk.Hs) && WaveTestFinite(P, B, R.XWave.force.Fx), "24f coupled run: no NaN in zs, Hs, Fwx") && c;
+			double setup = -1.0, Fmax = 0.0, Hdry = 0.0;
+			for (int i = 1; i < tc.nx - 1; i++)
+			{
+				double x = tc.dx * (i + 0.5), h = WaveTestAt(P, B, R.XModel.evolv.h, x, 80.0);
+				Fmax = std::max(Fmax, WaveTestAt(P, B, R.XWave.force.Fx, x, 80.0));
+				if (h > 0.05) { setup = WaveTestAt(P, B, R.XModel.evolv.zs, x, 80.0); }
+				if (h < 0.01) { Hdry = std::max(Hdry, WaveTestAt(P, B, R.XWave.bulk.Hs, x, 80.0)); }
+			}
+			c = TWcheck(Fmax > 1.0 && setup > 0.02 && setup < 0.5, "24f set-up at the shoreline " + TWfmt(setup) + " m, max wave force " + TWfmt(Fmax, 1) + " N/m2") && c;
+			c = TWcheck(Hdry == 0.0, "24f no waves in the dry cells") && c;
+			return c;
+		};
+		ok = WaveTestCPUGPU<float>(tc, gpu, check, { "Hs", "zs" }, 0.01) && ok;
+	}
+
+	// g) wind growth with a wind that is oblique to the grid: no oscillations between the cells
+	{
+		WaveTestCase tc;
+		tc.name = "WaveTest24g";
+		tc.nx = 192; tc.ny = 192; tc.dx = 100.0;
+		tc.zb = [](double x, double y) { return -40.0; };
+		tc.files = { { "WaveTest24_wind.txt", "0.0 12.0 250.0\n100000.0 12.0 250.0\n" } };
+		tc.params = base + "flowmodel = false\nWind = WaveTest24_wind.txt\nwaveleft = 0\noutvars = Hs,Tp\n";
+		auto check = [&](WaveTestResult<float>& R) {
+			double osc = 0.0, Hmax = 0.0;
+			for (int j = 1; j < tc.ny - 1; j++)
+			{
+				for (int i = 1; i < tc.nx - 1; i++)
+				{
+					double x = tc.dx * (i + 0.5), y = tc.dx * (j + 0.5);
+					double H0 = WaveTestAt(R.XParam, R.XModel.blocks, R.XWave.bulk.Hs, x, y);
+					double Hl = WaveTestAt(R.XParam, R.XModel.blocks, R.XWave.bulk.Hs, x - tc.dx, y);
+					double Hr = WaveTestAt(R.XParam, R.XModel.blocks, R.XWave.bulk.Hs, x + tc.dx, y);
+					osc = std::max(osc, fabs(H0 - 0.5 * (Hl + Hr)));
+					Hmax = std::max(Hmax, H0);
+				}
+			}
+			return TWcheck(osc < 0.1 && Hmax > 0.5 && Hmax < 1.7, "24g oblique wind: max Hs = " + TWfmt(Hmax, 2) + " m, max oscillation between cells " + TWfmt(osc, 3) + " m");
+		};
+		ok = WaveTestCPUGPU<float>(tc, gpu, check, { "Hs", "Tp" }, 0.01) && ok;
+	}
 	return ok;
 }

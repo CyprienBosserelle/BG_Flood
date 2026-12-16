@@ -14,6 +14,7 @@
 #include "InitEvolv.h"
 #include "Gradients.h"
 #include "Spherical.h"
+#include "Input.h"
 
 
 template <class T> void InitialConditions(Param &XParam, Forcing<float> &XForcing, Model<T> &XModel);

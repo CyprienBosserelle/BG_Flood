@@ -17,8 +17,7 @@
 
 
 #include "InitialConditions.h"
-#include <array>
-#include "Input.h"
+
 
 /**
  * @brief Initializes model parameters, bathymetry, friction, initial conditions, and output variables.
@@ -1195,6 +1194,11 @@ template <class T> void Initmaparray(Model<T>& XModel, WaveModel<T> XWave)
 	XModel.Outvarlongname["Dr"] = "Roller energy dissipation";
 	XModel.Outvarstdname["Dr"] = "wave_roller_dissipation";
 	XModel.Outvarunits["Dr"] = "W/m2";
+
+	XModel.OutputVarMap["Hig"] = XWave.bulk.Hig;
+	XModel.Outvarlongname["Hig"] = "Infragravity wave height";
+	XModel.Outvarstdname["Hig"] = "wave_infragravity_height";
+	XModel.Outvarunits["Hig"] = "m";
 
 }
 template void Initmaparray<float>(Model<float>& XModel, WaveModel<float> XWave);

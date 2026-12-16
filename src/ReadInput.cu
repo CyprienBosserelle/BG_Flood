@@ -16,6 +16,10 @@
 //////////////////////////////////////////////////////////////////////////////////
 
 #include "ReadInput.h"
+// Included here and not in the header: WaveSnap.h includes (through Setup_GPU.h) headers that include
+// ReadInput.h, so in the header it would be a circular include
+#include "WaveSnap.h"
+
 
 // Collection of functions to read input to the model
 
@@ -556,7 +560,7 @@ Param readparamstr(std::string line, Param param)
 
 			std::vector<std::string> SupportedVarNames = { "zb","zs","u","v","h","zso","uo","vo","ho","hmean","zsmean","umean","vmean","hUmean","Umean","hmax","zsmax","umax","vmax","hUmax","Umax","twet","dhdx","dhdy","dzsdx","dzsdy","dzbdx","dzbdy","dudx","dudy","dvdx","dvdy","Fhu","Fhv","Fqux","Fqvy","Fquy","Fqvx","Su","Sv","dh","dhu","dhv","cf","Patm","datmpdx","datmpdy","il","cl","hgw","hu","hv","hfu" ,"hfv","hau","hav","Fux","Fvx","Fuy","Fvy",
 				// Wave model outputs (bulk parameters, keep in sync with WaveOutputVarNames in WaveParam.h)
-				"Hs","Tm01","Tm02","Tmm10","Tp","Dir","Dp","Dspr","km","Urms","Qb","Dbr","Dfr","Dwc","Sxx","Sxy","Syy","Fwx","Fwy","Er","Dr" };
+				"Hs","Tm01","Tm02","Tmm10","Tp","Dir","Dp","Dspr","km","Urms","Qb","Dbr","Dfr","Dwc","Sxx","Sxy","Syy","Fwx","Fwy","Er","Dr","Hig" };
 
 
 
@@ -939,7 +943,7 @@ WaveParam readparamstr(std::string line, WaveParam wparam)
 	parametervalue = findparameter(paramvec, line);
 	if (!parametervalue.empty())
 	{
-		// 0: off, 1: implicit (loose coupling), 2: explicit. true/yes/on is the implicit solver
+		// 0: off, 1: implicit (loose coupling), 2: explicit, 3: wave groups, 4: SnapWave-like. true/yes/on is the implicit solver
 		if (case_insensitive_compare(parametervalue, std::vector<std::string>({ "true", "yes", "on", "implicit", "swan" })) == 0)
 		{
 			wparam.wavemodel = 1;
@@ -951,6 +955,10 @@ WaveParam readparamstr(std::string line, WaveParam wparam)
 		else if (case_insensitive_compare(parametervalue, std::vector<std::string>({ "explicit" })) == 0)
 		{
 			wparam.wavemodel = 2;
+		}
+		else if (case_insensitive_compare(parametervalue, std::vector<std::string>({ "snapwave", "snap" })) == 0)
+		{
+			wparam.wavemodel = 4;
 		}
 		else
 		{
@@ -1322,6 +1330,93 @@ WaveParam readparamstr(std::string line, WaveParam wparam)
 	if (!parametervalue.empty())
 	{
 		wparam.limiterfac = std::stod(parametervalue);
+	}
+
+	///////////////////////////////////////////////////////
+	// SnapWave-like solver (wavemodel = 4)
+	//
+	paramvec = { "snapgamma", "gammabaldock" };
+	parametervalue = findparameter(paramvec, line);
+	if (!parametervalue.empty())
+	{
+		wparam.snapgamma = std::stod(parametervalue);
+	}
+
+	parameterstr = "snapgammax";
+	parametervalue = findparameter(parameterstr, line);
+	if (!parametervalue.empty())
+	{
+		wparam.snapgammax = std::stod(parametervalue);
+	}
+
+	parameterstr = "snapfw";
+	parametervalue = findparameter(parameterstr, line);
+	if (!parametervalue.empty())
+	{
+		wparam.snapfw = std::stod(parametervalue);
+	}
+
+	paramvec = { "snapfwcutoff", "fwcutoff" };
+	parametervalue = findparameter(paramvec, line);
+	if (!parametervalue.empty())
+	{
+		wparam.snapfwcutoff = std::stod(parametervalue);
+	}
+
+	paramvec = { "snaprefrac", "upwindref" };
+	parametervalue = findparameter(paramvec, line);
+	if (!parametervalue.empty())
+	{
+		wparam.snaprefrac = std::stoi(parametervalue);
+	}
+
+	parameterstr = "snaprefmax";
+	parametervalue = findparameter(parameterstr, line);
+	if (!parametervalue.empty())
+	{
+		wparam.snaprefmax = std::stod(parametervalue);
+	}
+
+	parameterstr = "snapforce";
+	parametervalue = findparameter(parameterstr, line);
+	if (!parametervalue.empty())
+	{
+		wparam.snapforce = std::stoi(parametervalue);
+	}
+
+	parameterstr = "snapdt";
+	parametervalue = findparameter(parameterstr, line);
+	if (!parametervalue.empty())
+	{
+		wparam.snapdt = std::stod(parametervalue);
+	}
+
+	paramvec = { "snapmwind", "mwind" };
+	parametervalue = findparameter(paramvec, line);
+	if (!parametervalue.empty())
+	{
+		wparam.snapmwind = std::stoi(parametervalue);
+	}
+
+	parameterstr = "snapig";
+	parametervalue = findparameter(parameterstr, line);
+	if (!parametervalue.empty())
+	{
+		wparam.snapig = readparambool(parametervalue, wparam.snapig);
+	}
+
+	paramvec = { "snapalphaig", "shinc2ig" };
+	parametervalue = findparameter(paramvec, line);
+	if (!parametervalue.empty())
+	{
+		wparam.snapalphaig = std::stod(parametervalue);
+	}
+
+	paramvec = { "snapfwig", "fwig" };
+	parametervalue = findparameter(paramvec, line);
+	if (!parametervalue.empty())
+	{
+		wparam.snapfwig = std::stod(parametervalue);
 	}
 
 	///////////////////////////////////////////////////////
@@ -2340,16 +2435,40 @@ void checkwaveparamsanity(Param& XParam, WaveParam& XWaveParam, Forcing<float>& 
 
 	log("Wave model is ON" + std::string(XParam.flowmodel ? " (coupled with the flow model)" : " (flow model is OFF)"));
 
-	if (XWaveParam.wavemodel < 1 || XWaveParam.wavemodel > 3)
+	if (XWaveParam.wavemodel < 1 || XWaveParam.wavemodel > 4)
 	{
-		log("WARNING: wavemodel must be 0 (off), 1 (implicit), 2 (explicit) or 3 (wave groups). wavemodel set to 1");
+		log("WARNING: wavemodel must be 0 (off), 1 (implicit), 2 (explicit), 3 (wave groups) or 4 (SnapWave-like). wavemodel set to 1");
 		XWaveParam.wavemodel = 1;
 	}
 
 	// Defaults that depend on the engine
+	if (XWaveParam.wavemodel == 4)
+	{
+		// The SnapWave-like solver has its own breaking and friction (on or off)
+		if (XWaveParam.breaking == 1 || XWaveParam.breaking == 2)
+		{
+			log("WARNING: wavemodel = 4 only has the Baldock et al. (1998) breaking (breaking = 3). It is used.");
+		}
+		if (XWaveParam.wavefriction == 1 || XWaveParam.wavefriction == 2)
+		{
+			log("WARNING: wavemodel = 4 only has the constant friction factor snapfw (wavefriction = 3). It is used.");
+		}
+		XWaveParam.breaking = (XWaveParam.breaking == 0) ? 0 : 3;
+		XWaveParam.wavefriction = (XWaveParam.wavefriction == 0) ? 0 : 3;
+		XWaveParam.whitecapping = 0; // part of the wind growth formulation
+	}
+	else if (XWaveParam.breaking > 2)
+	{
+		log("WARNING: breaking = " + std::to_string(XWaveParam.breaking) + " is not available for wavemodel = " + std::to_string(XWaveParam.wavemodel) + ". The default is used.");
+		XWaveParam.breaking = -1;
+	}
 	if (XWaveParam.breaking < 0)
 	{
 		XWaveParam.breaking = (XWaveParam.wavemodel == 3) ? 2 : 1;
+	}
+	if (XWaveParam.wavefriction < 0)
+	{
+		XWaveParam.wavefriction = 1;
 	}
 	if (XWaveParam.whitecapping < 0)
 	{
@@ -2406,6 +2525,51 @@ void checkwaveparamsanity(Param& XParam, WaveParam& XWaveParam, Forcing<float>& 
 		log("Wave group resolving model: representative period Trep = " + std::to_string(Trep) + " s (Tm-1,0), " + std::to_string(XWaveParam.ndir) + " directional bins, roller " + std::string(XWaveParam.roller ? "on" : "off"));
 	}
 
+	//==============================
+	// SnapWave-like solver: one representative frequency, stationary solutions
+	if (XWaveParam.wavemodel == 4)
+	{
+		bool windgrowth = XWaveParam.windinput > 0 && !XForcing.UWind.inputfile.empty();
+		double Trep = WaveSnapPeriod(XWaveParam, XForcing, XParam.totaltime);
+		if (Trep <= 0.0)
+		{
+			bool hasbnd = false;
+			for (int iseg = 0; iseg < XForcing.wavebndseg.size(); iseg++)
+			{
+				hasbnd = hasbnd || XForcing.wavebndseg[iseg].type == 2;
+			}
+			if (hasbnd || !windgrowth)
+			{
+				log("ERROR: wavemodel = 4 needs a JONSWAP boundary (type 2) with a text forcing file, or a representative period (wavetrep, e.g. with netcdf boundaries)");
+				exit(1);
+			}
+			Trep = 1.0; // waves generated by the wind only: initial period of SnapWave
+		}
+		XWaveParam.nfreq = 1;
+		XWaveParam.fmin = 1.0 / Trep;
+		XWaveParam.fmax = XWaveParam.fmin;
+		XWaveParam.freqshift = false;
+		XWaveParam.wavestationary = true;
+		XWaveParam.wavewarmstart = false;
+		if (XWaveParam.ndir > WAVE_SNAPMAXDIR)
+		{
+			log("ERROR: wavemodel = 4 supports up to " + std::to_string(WAVE_SNAPMAXDIR) + " directions (ndir)");
+			exit(1);
+		}
+		if (windgrowth && XWaveParam.snapig)
+		{
+			log("WARNING: the infragravity energy balance (snapig) is not available with wind growth. snapig is turned off (use windinput = 0 to keep it)");
+			XWaveParam.snapig = false;
+		}
+		if (XWaveParam.snapdt <= 0.0)
+		{
+			WaveParam DefaultWaveParams;
+			log("WARNING: snapdt must be > 0. snapdt set to " + std::to_string(DefaultWaveParams.snapdt));
+			XWaveParam.snapdt = DefaultWaveParams.snapdt;
+		}
+		log("SnapWave-like solver: representative period " + std::to_string(Trep) + " s, " + std::to_string(XWaveParam.ndir) + " directional bins, wind growth " + std::string(windgrowth ? "on" : "off") + ", infragravity energy " + std::string(XWaveParam.snapig ? "on" : "off") + ", wave force from the " + std::string(XWaveParam.snapforce == 0 ? "breaking dissipation" : "radiation stresses"));
+	}
+
 	///////////////////////////////////////////
 	// Spectral grid
 	///////////////////////////////////////////
@@ -2450,22 +2614,22 @@ void checkwaveparamsanity(Param& XParam, WaveParam& XWaveParam, Forcing<float>& 
 
 
 	// Number of spectral bins propagated together (one batch / kernel launch)
-	// The implicit solver processes all the bins of a block at once
+	// The implicit solvers process all the bins of a block at once
 	XWaveParam.nchunk = (XWaveParam.wavebinchunk > 0) ? XWaveParam.wavebinchunk : XWaveParam.ndir;
-	if (XWaveParam.wavemodel == 1)
+	if (WaveIsImplicit(XWaveParam))
 	{
 		XWaveParam.nchunk = XWaveParam.nspec;
 	}
 	XWaveParam.nchunk = utils::min(utils::max(XWaveParam.nchunk, 1), XWaveParam.nspec);
 
-	if (XWaveParam.wavemodel == 1)
+	if (WaveIsImplicit(XWaveParam))
 	{
 		if (XWaveParam.dtcouple <= 0.0)
 		{
 			XWaveParam.dtcouple = 600.0;
 			log("Implicit wave model: no coupling interval given (dtcouple), the wave model is updated every 600 s");
 		}
-		if (XWaveParam.ndir / 4 + 2 > WAVE_MAXQDIR)
+		if (XWaveParam.wavemodel == 1 && XWaveParam.ndir / 4 + 2 > WAVE_MAXQDIR)
 		{
 			log("ERROR: the implicit wave solver supports up to " + std::to_string(4 * (WAVE_MAXQDIR - 2)) + " directions (ndir)");
 			exit(1);
@@ -2560,7 +2724,7 @@ void checkwaveparamsanity(Param& XParam, WaveParam& XWaveParam, Forcing<float>& 
 		log("WARNING: triad wave-wave interactions (LTA) are not implemented yet: triads turned off.");
 		XWaveParam.triads = 0;
 	}
-	if (XWaveParam.wavefriction > 2)
+	if (XWaveParam.wavefriction > 2 && XWaveParam.wavemodel != 4)
 	{
 		log("WARNING: wavefriction must be 0 (off), 1 (JONSWAP) or 2 (Collins). JONSWAP is used.");
 		XWaveParam.wavefriction = 1;

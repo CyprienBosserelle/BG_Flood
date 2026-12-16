@@ -26,8 +26,6 @@
 
 
 
-#include "GridManip.h"
-
 /**
  * @brief Initialize a block-structured array with a given value.
  *

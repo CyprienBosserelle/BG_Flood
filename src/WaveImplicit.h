@@ -55,6 +55,10 @@ template <class T> __host__ __device__ void WaveImplicitBndFace(int bw, int slot
 template <class T> int WaveImplicitCPU(Param XParam, WaveParam XWaveParam, double tadv, double time, Forcing<float> XForcing, Model<T> XModel, WaveModel<T> XWave, double& convpct);
 template <class T> int WaveImplicitGPU(Param XParam, WaveParam XWaveParam, double tadv, double time, Forcing<float> XForcing, Model<T> XModel, WaveModel<T> XWave, double& convpct);
 
+// Incoming action density on the boundary faces at a given time (also used by wavemodel = 4)
+template <class T> void WaveImplicitBndCPU(Param XParam, WaveParam XWaveParam, double time, Forcing<float> XForcing, BlockP<T> XBlock, WaveModel<T> XWave);
+template <class T> void WaveImplicitBndAllGPU(Param XParam, WaveParam XWaveParam, double time, const Forcing<float>& XForcing, BlockP<T> XBlock, WaveModel<T> XWave);
+
 // GPU kernels
 template <class T> __global__ void WaveImplicitLevelGPU(Param XParam, WaveImpCoef<T> ic, WaveSrcCoef<T> cf, int sweep, int qs, int ql, T invdt, int* blks, BlockP<T> XBlock, WaveModel<T> XWave);
 template <class T> __global__ void WaveImplicitConvGPU(Param XParam, WaveParam XWaveParam, BlockP<T> XBlock, WaveModel<T> XWave);

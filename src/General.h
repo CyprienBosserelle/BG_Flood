@@ -26,6 +26,8 @@
 #include <sstream>
 #include <limits> 
 #include <thread>
+#include <array>
+#include <functional>
 
 // End of global definition
 #endif
