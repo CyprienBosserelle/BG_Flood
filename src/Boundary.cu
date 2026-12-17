@@ -1,4 +1,8 @@
 ﻿#include "Boundary.h"
+// Included here and not in the header: WaveGroup.h includes (through Halo.h) headers that include
+// Boundary.h, so in the header it would be a circular include
+#include "WaveGroup.h"
+
 
 
 /**
@@ -75,7 +79,7 @@ template <class T> void Flowbnd(Param XParam, Loop<T> &XLoop, BlockP<T> XBlock, 
 
 
 	}
-	if (XParam.GPUDEVICE >= 0)
+	if (XParam.GPUDEVICE >= 0 && side.nblk > 0) // a launch with gridDim = 0 is an invalid configuration
 	{
 		bndGPU <<< gridDimBBND, blockDim, 0 >>> (XParam, side, XBlock, Atmp, T(itime), XEv.zs, XEv.h, un, ut);
 		CUDA_CHECK(cudaDeviceSynchronize());
@@ -107,6 +111,12 @@ template void Flowbnd<double>(Param XParam, Loop<double>& XLoop, BlockP<double> 
  */
 template <class T> void FlowbndFlux(Param XParam, double totaltime, BlockP<T> XBlock, bndsegment bndseg, DynForcingP<float> Atmp, EvolvingP<T> XEv, FluxP<T> XFlux)
 {
+	// Bound infragravity wave along a wave group boundary (wavemodel = 3), copied to the GPU if needed
+	if (bndseg.ig != nullptr)
+	{
+		WaveBoundIGUpdate(bndseg.ig, totaltime);
+	}
+
 	dim3 blockDim(XParam.blkwidth, 1, 1);
 	dim3 gridDimBBNDLeft(bndseg.left.nblk, 1, 1);
 	dim3 gridDimBBNDRight(bndseg.right.nblk, 1, 1);
@@ -155,7 +165,7 @@ template <class T> void FlowbndFlux(Param XParam, double totaltime, BlockP<T> XB
 	{
 		if (XParam.GPUDEVICE >= 0)
 		{
-			//if (bndseg.left.nblk > 0)
+			if (bndseg.left.nblk > 0) // a launch with gridDim = 0 is an invalid configuration
 			{
 				//Left
 				//template <class T> __global__ void bndFluxGPUSide(Param XParam, bndsegmentside side, BlockP<T> XBlock, DynForcingP<float> Atmp, DynForcingP<float> Zsmap, bool uniform, float zsbnd, T * zs, T * h, T * un, T * ut, T * Fh, T * Fq, T * Ss)
@@ -163,19 +173,19 @@ template <class T> void FlowbndFlux(Param XParam, double totaltime, BlockP<T> XB
 				bndFluxGPUSide <<< gridDimBBNDLeft, blockDim, 0 >>> (XParam, bndseg.left, XBlock, Atmp, bndseg.WLmap, bndseg.uniform, bndseg.type, float(zsbnd), taper, XEv.zs, XEv.h, XEv.u, XEv.v, XFlux.Fhu, XFlux.Fqux, XFlux.Su);
 				CUDA_CHECK(cudaDeviceSynchronize());
 			}
-			//if (bndseg.right.nblk > 0)
+			if (bndseg.right.nblk > 0) // a launch with gridDim = 0 is an invalid configuration
 			{
 				//Right
 				bndFluxGPUSide <<< gridDimBBNDRight, blockDim, 0 >>> (XParam, bndseg.right, XBlock, Atmp, bndseg.WLmap, bndseg.uniform, bndseg.type, float(zsbnd), taper, XEv.zs, XEv.h, XEv.u, XEv.v, XFlux.Fhu, XFlux.Fqux, XFlux.Su);
 				CUDA_CHECK(cudaDeviceSynchronize());
 			}
-			//if (bndseg.top.nblk > 0)
+			if (bndseg.top.nblk > 0) // a launch with gridDim = 0 is an invalid configuration
 			{
 				//top
 				bndFluxGPUSide <<< gridDimBBNDTop, blockDim, 0 >>> (XParam, bndseg.top, XBlock, Atmp, bndseg.WLmap, bndseg.uniform, bndseg.type, float(zsbnd), taper, XEv.zs, XEv.h, XEv.v, XEv.u, XFlux.Fhv, XFlux.Fqvy, XFlux.Sv);
 				CUDA_CHECK(cudaDeviceSynchronize());
 			}
-			//if (bndseg.bot.nblk > 0)
+			if (bndseg.bot.nblk > 0) // a launch with gridDim = 0 is an invalid configuration
 			{
 				//bot
 				bndFluxGPUSide <<< gridDimBBNDBot, blockDim, 0 >>> (XParam, bndseg.bot, XBlock, Atmp, bndseg.WLmap, bndseg.uniform, bndseg.type, float(zsbnd), taper, XEv.zs, XEv.h, XEv.v, XEv.u, XFlux.Fhv, XFlux.Fqvy, XFlux.Sv);
@@ -258,25 +268,25 @@ template <class T> void FlowbndFluxML(Param XParam, double totaltime, BlockP<T> 
 	{
 		if (XParam.GPUDEVICE >= 0)
 		{
-			//if (bndseg.left.nblk > 0)
+			if (bndseg.left.nblk > 0) // a launch with gridDim = 0 is an invalid configuration
 			{
 				//Left
 				bndFluxGPUSide << < gridDimBBNDLeft, blockDim, 0 >> > (XParam, bndseg.left, XBlock, Atmp, bndseg.WLmap, bndseg.uniform, bndseg.type, float(zsbnd), taper, XEv.zs, XEv.h, XEv.u, XEv.v, XFlux.hu, XFlux.hfu, XFlux.hau);
 				CUDA_CHECK(cudaDeviceSynchronize());
 			}
-			//if (bndseg.right.nblk > 0)
+			if (bndseg.right.nblk > 0) // a launch with gridDim = 0 is an invalid configuration
 			{
 				//Right
 				bndFluxGPUSide << < gridDimBBNDRight, blockDim, 0 >> > (XParam, bndseg.right, XBlock, Atmp, bndseg.WLmap, bndseg.uniform, bndseg.type, float(zsbnd), taper, XEv.zs, XEv.h, XEv.u, XEv.v, XFlux.hu, XFlux.hfu, XFlux.hau);
 				CUDA_CHECK(cudaDeviceSynchronize());
 			}
-			//if (bndseg.top.nblk > 0)
+			if (bndseg.top.nblk > 0) // a launch with gridDim = 0 is an invalid configuration
 			{
 				//top
 				bndFluxGPUSide << < gridDimBBNDTop, blockDim, 0 >> > (XParam, bndseg.top, XBlock, Atmp, bndseg.WLmap, bndseg.uniform, bndseg.type, float(zsbnd), taper, XEv.zs, XEv.h, XEv.v, XEv.u, XFlux.hv, XFlux.hfv, XFlux.hav);
 				CUDA_CHECK(cudaDeviceSynchronize());
 			}
-			//if (bndseg.bot.nblk > 0)
+			if (bndseg.bot.nblk > 0) // a launch with gridDim = 0 is an invalid configuration
 			{
 				//bot
 				bndFluxGPUSide << < gridDimBBNDBot, blockDim, 0 >> > (XParam, bndseg.bot, XBlock, Atmp, bndseg.WLmap, bndseg.uniform, bndseg.type, float(zsbnd), taper, XEv.zs, XEv.h, XEv.v, XEv.u, XFlux.hv, XFlux.hfv, XFlux.hfv);
@@ -476,7 +486,10 @@ template <class T> __global__ void bndFluxGPUSide(Param XParam, bndsegmentside s
 	uninside = un[inside];
 	utinside = ut[inside];
 
-	T zsX = (zsbnd + zsatm - 0.5 * (zsi + zsinside)) * taper + 0.5 * (zsi + zsinside);
+	// bound infragravity wave of the wave groups (wavemodel = 3)
+	T zsig = (side.zsig_g != nullptr) ? T(side.zsig_g[iq]) : T(0.0);
+
+	T zsX = (zsbnd + zsig + zsatm - 0.5 * (zsi + zsinside)) * taper + 0.5 * (zsi + zsinside);
 
 	qmean = side.qmean_g[iq];
 
@@ -709,7 +722,10 @@ template <class T> void bndFluxGPUSideCPU(Param XParam, bndsegmentside side, Blo
 			uninside = un[inside];
 			utinside = ut[inside];
 
-			T zsX = (zsbnd + zsatm - 0.5 * (zsi + zsinside)) * taper + 0.5 * (zsi + zsinside);
+			// bound infragravity wave of the wave groups (wavemodel = 3)
+			T zsig = (side.zsig != nullptr) ? T(side.zsig[iq]) : T(0.0);
+
+			T zsX = (zsbnd + zsig + zsatm - 0.5 * (zsi + zsinside)) * taper + 0.5 * (zsi + zsinside);
 
 			qmean = side.qmean[iq];
 

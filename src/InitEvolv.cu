@@ -18,7 +18,6 @@
 
 #include "InitEvolv.h"
 
-#include "InitEvolv.h"
 
 /**
  * @brief Initialize evolving variables for the simulation.

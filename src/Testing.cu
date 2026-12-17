@@ -27,6 +27,11 @@
  * Test 15 Flexible times reading
  * Test 16 Test Culverts
 
+ * Test 20 Explicit wave model (wavemodel = 2): front speed, Neumann lateral boundaries, shoaling
+ * Test 21 Implicit wave model (wavemodel = 1): refraction and shoaling, Neumann lateral boundaries, depth induced breaking
+ * Test 22 Wave group model (wavemodel = 3): bound wave, wave group boundary, coupled run on a beach
+ * Test 23 Wave forcing of the flow: wave set-up momentum balance
+ * Test 24 SnapWave-like wave model (wavemodel = 4): refraction, refined mesh, breaking, infragravity energy, wind growth, coupled run
  * Test 99 Run all the test with test number < 99.
 
  The following test are not independant, they are tools to check or debug a personnal case
@@ -380,6 +385,55 @@ template <class T> bool Testing(Param XParam, Forcing<float> XForcing, Model<T> 
 		log("\t\tCulvert test : " + result);
 
 
+	}
+
+	if (mytest >= 20 && mytest <= 25)
+	{
+		/* Tests 20 to 25 are the wave model tests (see TestingWave.cu). Each case runs on the CPU and, if a GPU
+			is available, on the GPU (and the GPU results are compared with the CPU results).
+			Test 20: explicit spectral solver (wavemodel = 2): propagation front speed, uniformity with Neumann
+				lateral boundaries, shoaling against linear theory
+			Test 21: implicit (SWAN-like) solver (wavemodel = 1): refraction (Snell) and shoaling, Neumann lateral
+				boundaries, depth induced breaking against a 1D energy flux balance
+			Test 22: wave group resolving model (wavemodel = 3): bound wave transfer function (Longuet-Higgins and
+				Stewart), wave group boundary energy and groupiness, bound wave phase, coupled run on a beach
+			Test 23: wave forces on the flow: wave set-up momentum balance on a beach
+			Test 24: SnapWave-like solver (wavemodel = 4): refraction and shoaling (uniform and refined mesh), Neumann
+				lateral boundaries, breaking, friction and infragravity energy against a 1D balance, wind growth,
+				coupled run
+			Test 25: wave models on a spherical grid: great circle propagation, convergence of the meridians (refined mesh),
+				refraction and shoaling at 60 degrees North, wave groups at the equator against a cartesian grid, wave set-up
+		*/
+		bool wavetest = false;
+		std::vector<std::string> wavetestname = { "Explicit wave model (wavemodel = 2)", "Implicit wave model (wavemodel = 1)", "Wave group model (wavemodel = 3)", "Wave forcing of the flow (wave set-up)", "SnapWave-like wave model (wavemodel = 4)", "Wave models on a spherical grid" };
+		log("\t### " + wavetestname[mytest - 20] + " ###");
+		if (mytest == 20)
+		{
+			wavetest = WaveTestExplicit(XParam.GPUDEVICE);
+		}
+		if (mytest == 21)
+		{
+			wavetest = WaveTestImplicit(XParam.GPUDEVICE);
+		}
+		if (mytest == 22)
+		{
+			wavetest = WaveTestGroups(XParam.GPUDEVICE);
+		}
+		if (mytest == 23)
+		{
+			wavetest = WaveTestCoupling(XParam.GPUDEVICE);
+		}
+		if (mytest == 24)
+		{
+			wavetest = WaveTestSnap(XParam.GPUDEVICE);
+		}
+		if (mytest == 25)
+		{
+			wavetest = WaveTestSpherical(XParam.GPUDEVICE);
+		}
+		result = wavetest ? "successful" : "failed";
+		log("\t\t" + wavetestname[mytest - 20] + " test: " + result);
+		isfailed = (!wavetest || isfailed) ? true : false;
 	}
 
 	if (mytest == 993)

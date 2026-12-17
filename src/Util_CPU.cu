@@ -24,67 +24,7 @@
 #include "Util_CPU.h"
 
 
-namespace utils {
-	/**! \fn template <class T> T sq(T a)
-	 * @brief Generic squaring function
-	 */
-	template <class T> __host__ __device__ T sq(T a) {
-		return (a*a);
-	}
-
-	/**! \fn template <class T> const T& max(const T& a, const T& b)
-	 * @brief Generic max function
-	 */
-	template <class T> __host__ __device__ const T& max(const T& a, const T& b) {
-		return (a<b) ? b : a;     // or: return comp(a,b)?b:a; for version (2)
-	}
-
-	/**! \fn template <class T> const T& min(const T& a, const T& b)
-	 * @brief Generic min function
-	 */
-	template <class T> __host__ __device__ const T& min(const T& a, const T& b) {
-		return !(b<a) ? a : b;     // or: return comp(a,b)?b:a; for version (2)
-	}
-
-	/**! \fn template <class T> const T& nearest(const T& a, const T& b, const T& c)
-	 * @brief Generic nearest value function to a given value c
-	 */
-    template <class T> __host__ __device__ const T& nearest(const T& a, const T& b, const T& c) {
-		return abs(b - c) > abs(a - c) ? a : b;     // Nearest element to c
-	}
-     /**
-     * @brief Generic nearest value function to 0.0 between 2 parameter
-     */
-	template <class T> __host__ __device__ const T& nearest(const T& a, const T& b) {
-		return abs(b) > abs(a) ? a : b;     // Nearest element to 0.0
-	}
-/*
-	template <class T> __host__ __device__ const T& floor(const T& a) {
-		return abs(b) > abs(a) ? a : b;
-	}
-*/
-
-	template __host__ __device__ const int& min<int>(const int& a, const int& b);
-	template __host__ __device__ const float& min<float>(const float& a, const float& b);
-	template __host__ __device__ const double& min<double>(const double& a, const double& b);
-
-	template __host__ __device__ const int& max<int>(const int& a, const int& b);
-	template __host__ __device__ const float& max<float>(const float& a, const float& b);
-	template __host__ __device__ const double& max<double>(const double& a, const double& b);
-
-	template int __host__ __device__ sq<int>(int a);
-	template float __host__ __device__ sq<float>(float a);
-	template double __host__ __device__ sq<double>(double a);
-
-	template __host__ __device__ const int& nearest<int>(const int& a, const int& b, const int& c);
-	template __host__ __device__ const float& nearest<float>(const float& a, const float& b, const float& c);
-	template __host__ __device__ const double& nearest<double>(const double& a, const double& b, const double& c);
-
-	template __host__ __device__ const int& nearest<int>(const int& a, const int& b);
-	template __host__ __device__ const float& nearest<float>(const float& a, const float& b);
-	template __host__ __device__ const double& nearest<double>(const double& a, const double& b);
-
-}
+// utils::sq, max, min and nearest are defined inline in Util_CPU.h (see the note there)
 
 /**
  * @brief Computes the next power of two greater than or equal to x.
@@ -191,14 +131,7 @@ template double BarycentricInterpolation(double q1, double x1, double y1, double
  * @param level The refinement level (negative for coarsening, positive for refining).
  * @return The calculated grid resolution at the specified level.
  */
-template <class T>
-__host__ __device__ T calcres(T dx, int level)
-{
-	return  level < 0 ? dx * (1 << abs(level)) : dx / (1 << level);
-	//should be 1<< -level
-}
-template __host__ __device__ double calcres<double>(double dx, int level);
-template __host__ __device__ float calcres<float>(float dx, int level);
+// calcres(dx, level) is defined inline in Util_CPU.h
 
 /**
  * @brief Calculate the grid resolution at a given refinement level, considering spherical coordinates.
@@ -241,30 +174,7 @@ template __host__ __device__ float calcres<float>(Param XParam, float dx, int le
  * @return The limited slope value.
  * 
  */
-template <class T> __host__ __device__ T minmod2(T theta, T s0, T s1, T s2)
-{
-	//theta should be used as a global var
-	// can be used to tune the limiting (theta=1
-	//gives minmod, the most dissipative limiter and theta = 2 gives
-	//	superbee, the least dissipative).
-	//float theta = 1.3f;
-	if (s0 < s1 && s1 < s2) {
-		T d1 = theta * (s1 - s0);
-		T d2 = (s2 - s0) / T(2.0);
-		T d3 = theta * (s2 - s1);
-		if (d2 < d1) d1 = d2;
-		return min(d1, d3);
-	}
-	if (s0 > s1 && s1 > s2) {
-		T d1 = theta * (s1 - s0), d2 = (s2 - s0) / T(2.0), d3 = theta * (s2 - s1);
-		if (d2 > d1) d1 = d2;
-		return max(d1, d3);
-	}
-	return T(0.0);
-}
-
-template __host__ __device__ float minmod2(float theta, float s0, float s1, float s2);
-template __host__ __device__ double minmod2(double theta, double s0, double s1, double s2);
+// minmod2(theta, s0, s1, s2) is defined inline in Util_CPU.h
 
 /**
  * @brief Overlapping Bounding Box detection.

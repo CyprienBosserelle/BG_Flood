@@ -1779,8 +1779,8 @@ extern "C" void create2dnc(char* filename, int nx, int ny, double* xx, double* y
 	int ncid, xx_dim, yy_dim, tvar_id;
 
 	size_t nxx, nyy;
-	static size_t start[] = { 0, 0 }; // start at first value
-	static size_t count[] = { (size_t)ny, (size_t)nx };
+	size_t start[] = { 0, 0 }; // start at first value
+	size_t count[] = { (size_t)ny, (size_t)nx };
 	int xx_id, yy_id; //
 	nxx = nx;
 	nyy = ny;
@@ -1808,11 +1808,11 @@ extern "C" void create2dnc(char* filename, int nx, int ny, double* xx, double* y
 
 	status = nc_enddef(ncid);
 
-	static size_t xstart[] = { 0 }; // start at first value
-	static size_t xcount[] = { (size_t)nx };
+	size_t xstart[] = { 0 }; // start at first value
+	size_t xcount[] = { (size_t)nx };
 
-	static size_t ystart[] = { 0 }; // start at first value
-	static size_t ycount[] = { (size_t)ny };
+	size_t ystart[] = { 0 }; // start at first value
+	size_t ycount[] = { (size_t)ny };
 
 
 
@@ -1848,8 +1848,8 @@ extern "C" void create3dnc(char* name, int nx, int ny, int nt, double* xx, doubl
 	int status;
 	int ncid, xx_dim, yy_dim, tt_dim, tvar_id;
 	size_t nxx, nyy, ntt;
-	static size_t start[] = { 0, 0, 0 }; // start at first value
-	static size_t count[] = { (size_t)nt, (size_t)ny, (size_t)nx };
+	size_t start[] = { 0, 0, 0 }; // start at first value
+	size_t count[] = { (size_t)nt, (size_t)ny, (size_t)nx };
 	int xx_id, yy_id, tt_id; //
 	nxx = nx;
 	nyy = ny;
@@ -1880,13 +1880,13 @@ extern "C" void create3dnc(char* name, int nx, int ny, int nt, double* xx, doubl
 	status = nc_enddef(ncid);
 
 	//static size_t tst[] = { 0 };
-	static size_t xstart[] = { 0 }; // start at first value
-	static size_t xcount[] = { (size_t)nx };
-	static size_t ystart[] = { 0 }; // start at first value
-	static size_t ycount[] = { (size_t)ny };
+	size_t xstart[] = { 0 }; // start at first value
+	size_t xcount[] = { (size_t)nx };
+	size_t ystart[] = { 0 }; // start at first value
+	size_t ycount[] = { (size_t)ny };
 
-	static size_t tstart[] = { 0 }; // start at first value
-	static size_t tcount[] = { (size_t)nt };
+	size_t tstart[] = { 0 }; // start at first value
+	size_t tcount[] = { (size_t)nt };
 
 	//Provide values for variables
 	status = nc_put_vara_double(ncid, xx_id, xstart, xcount, xx);

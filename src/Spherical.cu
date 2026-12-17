@@ -21,7 +21,9 @@ __host__ __device__ T calcCM(T Radius, T delta, T yo, int iy)
 
 	T dphi = delta / (T(2.0 * Radius));// dy*0.5f*pi/180.0f;
 
-	T cm = (sin(phi + dphi) - sin(phi - dphi)) / (2.0 * dphi);
+	// Same as (sin(phi + dphi) - sin(phi - dphi)) / (2.0 * dphi) but without the difference of 2 nearly equal numbers
+	// which is not accurate in single precision on fine grids
+	T cm = cos(phi) * sin(dphi) / dphi;
 
 	return cm;
 }
