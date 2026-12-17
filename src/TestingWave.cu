@@ -1153,7 +1153,7 @@ bool WaveTestSpherical(int gpu)
 			return TWcheck(n > 3 && err < 0.1, "25e momentum balance in the surf zone at 60 degrees North, rho g h dzs/dx = Fwx: relative difference " + TWfmt(100.0 * err, 1) + " % over " + std::to_string(n) + " cells");
 		};
 		// The tolerance is larger than in test 23 because the flow solver is not identical on the CPU and the GPU on a spherical
-		// grid: Coriolis term on the CPU only (see updateEVGPU) and rounding errors of calcCM in single precision
+		// grid: Coriolis term on the CPU only (see updateEVGPU)
 		ok = WaveTestCPUGPU<float>(tc, gpu, check, { "zs" }, 0.01) && ok;
 	}
 	return ok;

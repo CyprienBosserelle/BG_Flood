@@ -93,7 +93,7 @@ $$
 | Wave set-up at the shoreline | 0.13 m |
 | Mean cross-shore velocity | < 0.005 m/s |
 
-The same balance is checked on a spherical grid at 60 degrees North in `test = 25`: the mean relative difference is 1.6 % on the GPU and 4.6 % on the CPU. Most of it comes from the rounding errors of the area of the cells of the flow model (`calcCM`) in single precision on fine grids (20 m here).
+The same balance is checked on a spherical grid at 60 degrees North in `test = 25`: the mean relative difference is 0.9 % on the GPU and 0.8 % on the CPU.
 
 A longshore current test with oblique waves (20 deg) gives a steady longshore current balanced by the bottom friction (alongshore wave force vs $\rho c_f |U| v$ within 4-7 % in the inner surf zone).
 
