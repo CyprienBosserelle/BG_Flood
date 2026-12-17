@@ -40,6 +40,21 @@ flowmodel = false
 
 The bathymetry, mesh refinement, spherical/cartesian coordinates, start and end times, and outputs are the same as for the flow model.
 
+## Longitude/latitude grids
+All the wave engines run on cartesian (metres) and on spherical (longitude/latitude, in degrees) grids. As for the flow, the spherical grid is turned on with:
+
+```
+spherical = 1
+```
+
+Nothing else changes: the wave directions are still nautical, relative to the local North. On a spherical grid:
+
+* the size of the cells and the length of their faces vary with the latitude, so the wave energy is conserved when the meridians converge;
+* the waves follow great circles: their direction relative to the North changes along the way. This is part of the refraction (`refraction = false` also turns it off);
+* the gradients of the depth, currents and radiation stresses use the size of the cells in metres.
+
+See [Spectral wave models](WaveSpectral.md) for the equations. The cells get narrower in x towards the poles, which reduces the time step of the explicit engines (wavemodel 2 and 3). The domain cannot include a pole and is not periodic in longitude.
+
 ## Spectral grid
 The spectral grid is a set of frequencies and directions. The defaults follow WAVEWATCH III: 25 logarithmically spaced frequencies from 0.0418 Hz to 0.4117 Hz (factor 1.1) and 36 directions (10 degrees).
 
@@ -161,13 +176,14 @@ outvars = zs,h,u,v,Hs,Tp,Dir,Qb,Fwx,Fwy
 The output of the full spectra (4D) is not available yet.
 
 # Test
-The wave engines are part of the inbuilt tests (`test = 20` to `test = 24`, see `src/TestingWave.cu`), which run as part of the continuous testing. Each case is run on the CPU and, if a GPU is available, on the GPU (and the two are compared):
+The wave engines are part of the inbuilt tests (`test = 20` to `test = 25`, see `src/TestingWave.cu`), which run as part of the continuous testing. Each case is run on the CPU and, if a GPU is available, on the GPU (and the two are compared):
 
 * `test = 20`: explicit engine: propagation front speed, uniformity with Neumann lateral boundaries, shoaling
 * `test = 21`: implicit engine: refraction (Snell's law) and shoaling, Neumann lateral boundaries, depth induced breaking
 * `test = 22`: wave group engine: bound wave, wave group boundary, coupled run on a beach
 * `test = 23`: wave set-up momentum balance
 * `test = 24`: SnapWave-like engine: refraction (uniform and refined mesh), Neumann lateral boundaries, breaking, infragravity energy, wind growth, coupled run
+* `test = 25`: all the engines on a spherical grid: great circle propagation, convergence of the meridians (refined mesh), refraction and shoaling at 60 degrees North, wave groups and roller, wave set-up
 
 # Beware
 * The wave model uses the same mesh as the flow model: the wave length must be resolved by the mesh where you care about refraction and shoaling (at least 5-10 cells per wave length in the nearshore).

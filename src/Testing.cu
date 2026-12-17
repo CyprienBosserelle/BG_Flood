@@ -387,9 +387,9 @@ template <class T> bool Testing(Param XParam, Forcing<float> XForcing, Model<T> 
 
 	}
 
-	if (mytest >= 20 && mytest <= 24)
+	if (mytest >= 20 && mytest <= 25)
 	{
-		/* Tests 20 to 24 are the wave model tests (see TestingWave.cu). Each case runs on the CPU and, if a GPU
+		/* Tests 20 to 25 are the wave model tests (see TestingWave.cu). Each case runs on the CPU and, if a GPU
 			is available, on the GPU (and the GPU results are compared with the CPU results).
 			Test 20: explicit spectral solver (wavemodel = 2): propagation front speed, uniformity with Neumann
 				lateral boundaries, shoaling against linear theory
@@ -401,9 +401,11 @@ template <class T> bool Testing(Param XParam, Forcing<float> XForcing, Model<T> 
 			Test 24: SnapWave-like solver (wavemodel = 4): refraction and shoaling (uniform and refined mesh), Neumann
 				lateral boundaries, breaking, friction and infragravity energy against a 1D balance, wind growth,
 				coupled run
+			Test 25: wave models on a spherical grid: great circle propagation, convergence of the meridians (refined mesh),
+				refraction and shoaling at 60 degrees North, wave groups at the equator against a cartesian grid, wave set-up
 		*/
 		bool wavetest = false;
-		std::vector<std::string> wavetestname = { "Explicit wave model (wavemodel = 2)", "Implicit wave model (wavemodel = 1)", "Wave group model (wavemodel = 3)", "Wave forcing of the flow (wave set-up)", "SnapWave-like wave model (wavemodel = 4)" };
+		std::vector<std::string> wavetestname = { "Explicit wave model (wavemodel = 2)", "Implicit wave model (wavemodel = 1)", "Wave group model (wavemodel = 3)", "Wave forcing of the flow (wave set-up)", "SnapWave-like wave model (wavemodel = 4)", "Wave models on a spherical grid" };
 		log("\t### " + wavetestname[mytest - 20] + " ###");
 		if (mytest == 20)
 		{
@@ -424,6 +426,10 @@ template <class T> bool Testing(Param XParam, Forcing<float> XForcing, Model<T> 
 		if (mytest == 24)
 		{
 			wavetest = WaveTestSnap(XParam.GPUDEVICE);
+		}
+		if (mytest == 25)
+		{
+			wavetest = WaveTestSpherical(XParam.GPUDEVICE);
 		}
 		result = wavetest ? "successful" : "failed";
 		log("\t\t" + wavetestname[mytest - 20] + " test: " + result);

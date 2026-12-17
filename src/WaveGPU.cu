@@ -235,7 +235,8 @@ template void WavebndFluxGPUseg<double>(Param XParam, WaveParam XWaveParam, cons
 
 /**
  * @brief Geographic propagation of a batch of spectral bins in one kernel (GPU): fluxes through the interior faces
- * and divergence, dN = -(Fx[right] - Fx[left] + Fy[top] - Fy[bottom]) / delta (see WaveGeoDiv).
+ * and divergence, dN = -(Fx[right] - Fx[left] + Fy[top] - Fy[bottom]) / delta, with the metric terms of a spherical
+ * grid (see WaveGeoDiv).
  *
  * Launched on the virtual blocks with blockDim = (blkwidth, blkwidth) and (2 * blkwidth * (blkwidth + 1)) values of
  * dynamic shared memory. Each thread calculates the left and bottom faces of its cell into shared memory (instead of
@@ -302,7 +303,8 @@ template <class T> __global__ void WaveGeoFluxDivGPU(Param XParam, WaveParam XWa
 	__syncthreads();
 
 	int i = memloc(hw, mw, ix, iy, ib);
-	XWave.adv.dN[specloc(stride, ispec, i)] = WaveGeoDiv(sFx[rx + ix], sFx[rx + ix + 1], sFy[iy * bw + ix], sFy[(iy + 1) * bw + ix], delta);
+	WaveMetric<T> wm = WaveMetricCell(XParam.spherical, T(XParam.Radius), delta, T(XParam.yo + XBlock.yo[ib]), iy);
+	XWave.adv.dN[specloc(stride, ispec, i)] = WaveGeoDiv(sFx[rx + ix], sFx[rx + ix + 1], sFy[iy * bw + ix], sFy[(iy + 1) * bw + ix], delta, wm);
 }
 template __global__ void WaveGeoFluxDivGPU<float>(Param XParam, WaveParam XWaveParam, int ispec0, BlockP<float> XBlock, BlockP<float> vblocks, WaveModel<float> XWave);
 template __global__ void WaveGeoFluxDivGPU<double>(Param XParam, WaveParam XWaveParam, int ispec0, BlockP<double> XBlock, BlockP<double> vblocks, WaveModel<double> XWave);
@@ -322,7 +324,9 @@ template <class T> __global__ void __launch_bounds__(256, 4) WaveSpecPropGPU(Par
 
 	int i = memloc(XParam.halowidth, XParam.blkmemwidth, ix, iy, ib);
 
-	WaveSpecPropCell(i, dt, XWaveParam.nfreq, XWaveParam.ndir, XWaveParam.specstride, XWaveParam.wavesolver, XWaveParam.refraction, XWaveParam.freqshift, XWaveParam.dirsector, T(XWaveParam.wavetheta), T(XWaveParam.dtheta), T(XWaveParam.ctmax), T(XWaveParam.wavedepthmin),
+	WaveMetric<T> wm = WaveMetricCell(XParam.spherical, T(XParam.Radius), calcres(T(XParam.delta), XBlock.level[ib]), T(XParam.yo + XBlock.yo[ib]), int(iy));
+
+	WaveSpecPropCell(i, dt, XWaveParam.nfreq, XWaveParam.ndir, XWaveParam.specstride, XWaveParam.wavesolver, XWaveParam.refraction, XWaveParam.freqshift, XWaveParam.dirsector, T(XWaveParam.wavetheta), T(XWaveParam.dtheta), T(XWaveParam.ctmax), T(XWaveParam.wavedepthmin), wm.tanr,
 		XWave.spec.costh, XWave.spec.sinth, XWave.spec.dsigma, XWave.medium.h, XWave.medium.u, XWave.medium.v, XWave.medium.dhdx, XWave.medium.dhdy, XWave.medium.dhdt, XWave.medium.dudx, XWave.medium.dudy, XWave.medium.dvdx, XWave.medium.dvdy, XWave.kin.k, XWave.kin.cg, XWave.kin.dsdd, XWave.action.N, XWave.adv.dN);
 }
 template __global__ void __launch_bounds__(256, 4) WaveSpecPropGPU<float>(Param XParam, WaveParam XWaveParam, float dt, BlockP<float> XBlock, WaveModel<float> XWave);
@@ -374,7 +378,8 @@ template <class T> __global__ void CalcWavedtGPU(Param XParam, WaveParam XWavePa
 	int i = memloc(halowidth, blkmemwidth, ix, iy, ib);
 
 	T h = WaveDepth(i, XWaveParam.wavewaterlevel, XParam.zsinit, XEv.h, zb);
-	XWave.time.dtmax[i] = CalcWavedtCell(i, XBlock.level[ib], h, T(XParam.delta), T(XParam.g), T(XWaveParam.wavedepthmin), T(XWaveParam.waveCFL), XWaveParam.wavecurrent, XEv.u, XEv.v, XWave.spec.sigma);
+	WaveMetric<T> wm = WaveMetricCell(XParam.spherical, T(XParam.Radius), calcres(T(XParam.delta), XBlock.level[ib]), T(XParam.yo + XBlock.yo[ib]), int(iy));
+	XWave.time.dtmax[i] = CalcWavedtCell(i, XBlock.level[ib], h, T(XParam.delta), wm.cm, T(XParam.g), T(XWaveParam.wavedepthmin), T(XWaveParam.waveCFL), XWaveParam.wavecurrent, XEv.u, XEv.v, XWave.spec.sigma);
 }
 template __global__ void CalcWavedtGPU<float>(Param XParam, WaveParam XWaveParam, BlockP<float> XBlock, EvolvingP<float> XEv, float* zb, WaveModel<float> XWave);
 template __global__ void CalcWavedtGPU<double>(Param XParam, WaveParam XWaveParam, BlockP<double> XBlock, EvolvingP<double> XEv, double* zb, WaveModel<double> XWave);
@@ -414,7 +419,8 @@ template <class T> __global__ void WaveForceKernelGPU(Param XParam, WaveParam XW
 {
 	int ib = XBlock.active[blockIdx.x];
 	T delta = calcres(T(XParam.delta), XBlock.level[ib]);
-	WaveForceCell(int(threadIdx.x), int(threadIdx.y), ib, XParam.halowidth, XParam.blkmemwidth, delta, T(XWaveParam.wavedepthmin), XWave.medium.h, XWave.force.Sxx, XWave.force.Sxy, XWave.force.Syy, XWave.force.Fx, XWave.force.Fy);
+	WaveMetric<T> wm = WaveMetricCell(XParam.spherical, T(XParam.Radius), delta, T(XParam.yo + XBlock.yo[ib]), int(threadIdx.y));
+	WaveForceCell(int(threadIdx.x), int(threadIdx.y), ib, XParam.halowidth, XParam.blkmemwidth, delta, wm, T(XWaveParam.wavedepthmin), XWave.medium.h, XWave.force.Sxx, XWave.force.Sxy, XWave.force.Syy, XWave.force.Fx, XWave.force.Fy);
 }
 template __global__ void WaveForceKernelGPU<float>(Param XParam, WaveParam XWaveParam, BlockP<float> XBlock, WaveModel<float> XWave);
 template __global__ void WaveForceKernelGPU<double>(Param XParam, WaveParam XWaveParam, BlockP<double> XBlock, WaveModel<double> XWave);
@@ -434,6 +440,19 @@ template <class T> void WaveForceGPU(Param XParam, WaveParam XWaveParam, BlockP<
 }
 template void WaveForceGPU<float>(Param XParam, WaveParam XWaveParam, BlockP<float> XBlock, WaveModel<float> XWave);
 template void WaveForceGPU<double>(Param XParam, WaveParam XWaveParam, BlockP<double> XBlock, WaveModel<double> XWave);
+
+
+/**
+ * @brief Convert the x gradients of the medium to a spherical grid (GPU). See WaveMetricGradCell.
+ */
+template <class T> __global__ void WaveMetricGradGPU(Param XParam, BlockP<T> XBlock, WaveModel<T> XWave)
+{
+	int ib = XBlock.active[blockIdx.x];
+	WaveMetric<T> wm = WaveMetricCell(XParam.spherical, T(XParam.Radius), calcres(T(XParam.delta), XBlock.level[ib]), T(XParam.yo + XBlock.yo[ib]), int(threadIdx.y));
+	WaveMetricGradCell(memloc(XParam.halowidth, XParam.blkmemwidth, int(threadIdx.x), int(threadIdx.y), ib), wm.cm, XWave.medium.dhdx, XWave.medium.dudx, XWave.medium.dvdx);
+}
+template __global__ void WaveMetricGradGPU<float>(Param XParam, BlockP<float> XBlock, WaveModel<float> XWave);
+template __global__ void WaveMetricGradGPU<double>(Param XParam, BlockP<double> XBlock, WaveModel<double> XWave);
 
 
 /**
@@ -460,6 +479,13 @@ template <class T> void WavePrepGPU(Param XParam, WaveParam XWaveParam, double t
 	gradient <<< gridDim, blockDim, 0 >>> (XParam.halowidth, XModel.blocks.active, XModel.blocks.level, (T)XParam.theta, (T)XParam.delta, XWave.medium.u, XWave.medium.dudx, XWave.medium.dudy);
 	gradient <<< gridDim, blockDim, 0 >>> (XParam.halowidth, XModel.blocks.active, XModel.blocks.level, (T)XParam.theta, (T)XParam.delta, XWave.medium.v, XWave.medium.dvdx, XWave.medium.dvdy);
 	CUDA_CHECK(cudaGetLastError());
+
+	// Spherical grid: the gradient functions use the cell size at the equator
+	if (XParam.spherical)
+	{
+		WaveMetricGradGPU <<< gridDim, blockDim, 0 >>> (XParam, XModel.blocks, XWave);
+		CUDA_CHECK(cudaGetLastError());
+	}
 
 	WaveKinGPU <<< gridDim, blockDimFull, 0 >>> (XParam, XWaveParam, XModel.blocks, XWave);
 	CUDA_CHECK(cudaGetLastError());

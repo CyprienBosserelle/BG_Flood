@@ -351,9 +351,10 @@ template __host__ __device__ void WaveImplicitBndFace<double>(int bw, int slot, 
  * neighbouring cells. On the GPU the frequencies of the cells of one block are therefore pipelined: frequency j of the
  * cells of diagonal d is updated at step d + j (WaveImplicitLevelGPU), with the same result as the sequential order.
  *
+ * @param wm Metric terms of the cell on a spherical grid (WaveMetricCell)
  * @param sc Source integrals of the cell (WaveImplicitCellSrc), calculated before the update of its first frequency
  */
-template <class T> __host__ __device__ __forceinline__ void WaveImplicitFreq(int ix, int iy, int ib, int ifreq, int qs, int ql, T invdt, T delta, WaveImpCoef<T> ic, WaveSrcCoef<T> cf, const WaveSrcCell<T>& sc, const int* LeftBot, const int* LeftTop, const int* RightBot, const int* RightTop, const int* BotLeft, const int* BotRight, const int* TopLeft, const int* TopRight, const int* bslot, const int* slottype, const T* Nbf, const T* sigma, const T* dsigma, const T* theta, const T* costh, const T* sinth, const T* h, const T* u, const T* v, const T* dhdx, const T* dhdy, const T* dhdt, const T* dudx, const T* dudy, const T* dvdx, const T* dvdy, const T* uwind, const T* vwind, const T* k, const T* cg, const T* dsdd, const T* No, T* N)
+template <class T> __host__ __device__ __forceinline__ void WaveImplicitFreq(int ix, int iy, int ib, int ifreq, int qs, int ql, T invdt, T delta, WaveMetric<T> wm, WaveImpCoef<T> ic, WaveSrcCoef<T> cf, const WaveSrcCell<T>& sc, const int* LeftBot, const int* LeftTop, const int* RightBot, const int* RightTop, const int* BotLeft, const int* BotRight, const int* TopLeft, const int* TopRight, const int* bslot, const int* slottype, const T* Nbf, const T* sigma, const T* dsigma, const T* theta, const T* costh, const T* sinth, const T* h, const T* u, const T* v, const T* dhdx, const T* dhdy, const T* dhdt, const T* dudx, const T* dudy, const T* dvdx, const T* dvdy, const T* uwind, const T* vwind, const T* k, const T* cg, const T* dsdd, const T* No, T* N)
 {
 	const int halowidth = ic.halowidth;
 	const int blkmemwidth = ic.blkmemwidth;
@@ -384,7 +385,7 @@ template <class T> __host__ __device__ __forceinline__ void WaveImplicitFreq(int
 		return;
 	}
 
-	T invdelta = T(1.0) / delta;
+	T invdelta = T(1.0) / (wm.cm * delta); // face length / cell area (the length of the bottom and top faces is in their velocity)
 
 	// Source terms: sc holds the integral quantities of the cell, calculated from its spectrum before the update of its
 	// first frequency in this sweep (WaveImplicitCellSrc; Picard linearisation, as in SWAN)
@@ -456,7 +457,8 @@ template <class T> __host__ __device__ __forceinline__ void WaveImplicitFreq(int
 	}
 
 	// theta velocity of the quadrant directions and of the 2 directions just outside the quadrant
-	// (at the ends of a directional sector the missing direction takes the velocity of the edge direction)
+	// (at the ends of a directional sector the missing direction takes the velocity of the edge direction). The last term is the
+	// great circle turning on a spherical grid (see WaveSpecPropCell)
 	const bool lowedge = ic.dirsector && (qs == 0);
 	const bool highedge = ic.dirsector && (qs + ql == nd);
 	for (int m = -1; m <= ql; m++)
@@ -464,7 +466,7 @@ template <class T> __host__ __device__ __forceinline__ void WaveImplicitFreq(int
 		int mm = (m < 0 && lowedge) ? 0 : ((m == ql && highedge) ? ql - 1 : m);
 		int d = (qs + mm + nd) % nd;
 		T c = costh[d], s = sinth[d];
-		cth[m + 1] = dorefrac ? sdh * (s * dhdxc - c * dhdyc) + c * (s * dudxc - c * dudyc) + s * (s * dvdxc - c * dvdyc) : T(0.0);
+		cth[m + 1] = dorefrac ? sdh * (s * dhdxc - c * dhdyc) + c * (s * dudxc - c * dudyc) + s * (s * dvdxc - c * dvdyc) - cgf * c * wm.tanr : T(0.0);
 	}
 
 	// Two passes: with the SWAN central/upwind blending (wavecdd, wavecss) and, if the system is not diagonally
@@ -482,14 +484,15 @@ template <class T> __host__ __device__ __forceinline__ void WaveImplicitFreq(int
 			T c = costh[d], s = sinth[d];
 
 			//===========================
-			// Geographic space (first order upwind, SWAN BSBT)
+			// Geographic space (first order upwind, SWAN BSBT). Bottom and top faces: velocity times the relative length of the
+			// face (fmb, fmt: 1 on a cartesian grid)
 			T cxi = cgf * c + uc;
 			T cyi = cgf * s + vc;
 			T cface[4];
 			cface[0] = wetn[0] ? T(0.5) * (cxi + cgn[0] * c + un[0]) : cxi; // left face (positive towards +x)
 			cface[1] = wetn[1] ? T(0.5) * (cxi + cgn[1] * c + un[1]) : cxi; // right face
-			cface[2] = wetn[2] ? T(0.5) * (cyi + cgn[2] * s + vn[2]) : cyi; // bottom face (positive towards +y)
-			cface[3] = wetn[3] ? T(0.5) * (cyi + cgn[3] * s + vn[3]) : cyi; // top face
+			cface[2] = wm.fmb * (wetn[2] ? T(0.5) * (cyi + cgn[2] * s + vn[2]) : cyi); // bottom face (positive towards +y)
+			cface[3] = wm.fmt * (wetn[3] ? T(0.5) * (cyi + cgn[3] * s + vn[3]) : cyi); // top face
 
 			// inflow coefficient of each face (left, right, bottom, top)
 			T cin[4];
@@ -705,7 +708,7 @@ template <class T> __host__ __device__ __forceinline__ void WaveImplicitCellSrc(
  *
  * @param invdt 1/dt for the nonstationary mode, 0 for the stationary mode
  */
-template <class T> __host__ __device__ void WaveImplicitCell(int ix, int iy, int ib, int qs, int ql, T invdt, T delta, WaveImpCoef<T> ic, WaveSrcCoef<T> cf, const int* LeftBot, const int* LeftTop, const int* RightBot, const int* RightTop, const int* BotLeft, const int* BotRight, const int* TopLeft, const int* TopRight, const int* bslot, const int* slottype, const T* Nbf, const T* sigma, const T* dsigma, const T* theta, const T* costh, const T* sinth, const T* h, const T* u, const T* v, const T* dhdx, const T* dhdy, const T* dhdt, const T* dudx, const T* dudy, const T* dvdx, const T* dvdy, const T* uwind, const T* vwind, const T* k, const T* cg, const T* dsdd, const T* No, T* N)
+template <class T> __host__ __device__ void WaveImplicitCell(int ix, int iy, int ib, int qs, int ql, T invdt, T delta, WaveMetric<T> wm, WaveImpCoef<T> ic, WaveSrcCoef<T> cf, const int* LeftBot, const int* LeftTop, const int* RightBot, const int* RightTop, const int* BotLeft, const int* BotRight, const int* TopLeft, const int* TopRight, const int* bslot, const int* slottype, const T* Nbf, const T* sigma, const T* dsigma, const T* theta, const T* costh, const T* sinth, const T* h, const T* u, const T* v, const T* dhdx, const T* dhdy, const T* dhdt, const T* dudx, const T* dudy, const T* dvdx, const T* dvdy, const T* uwind, const T* vwind, const T* k, const T* cg, const T* dsdd, const T* No, T* N)
 {
 	if (ql <= 0)
 	{
@@ -716,11 +719,11 @@ template <class T> __host__ __device__ void WaveImplicitCell(int ix, int iy, int
 	WaveImplicitCellSrc(i, ic, cf, h, sigma, dsigma, N, k, uwind, vwind, sc);
 	for (int ifreq = 0; ifreq < ic.nfreq; ifreq++)
 	{
-		WaveImplicitFreq(ix, iy, ib, ifreq, qs, ql, invdt, delta, ic, cf, sc, LeftBot, LeftTop, RightBot, RightTop, BotLeft, BotRight, TopLeft, TopRight, bslot, slottype, Nbf, sigma, dsigma, theta, costh, sinth, h, u, v, dhdx, dhdy, dhdt, dudx, dudy, dvdx, dvdy, uwind, vwind, k, cg, dsdd, No, N);
+		WaveImplicitFreq(ix, iy, ib, ifreq, qs, ql, invdt, delta, wm, ic, cf, sc, LeftBot, LeftTop, RightBot, RightTop, BotLeft, BotRight, TopLeft, TopRight, bslot, slottype, Nbf, sigma, dsigma, theta, costh, sinth, h, u, v, dhdx, dhdy, dhdt, dudx, dudy, dvdx, dvdy, uwind, vwind, k, cg, dsdd, No, N);
 	}
 }
-template __host__ __device__ void WaveImplicitCell<float>(int ix, int iy, int ib, int qs, int ql, float invdt, float delta, WaveImpCoef<float> ic, WaveSrcCoef<float> cf, const int* LeftBot, const int* LeftTop, const int* RightBot, const int* RightTop, const int* BotLeft, const int* BotRight, const int* TopLeft, const int* TopRight, const int* bslot, const int* slottype, const float* Nbf, const float* sigma, const float* dsigma, const float* theta, const float* costh, const float* sinth, const float* h, const float* u, const float* v, const float* dhdx, const float* dhdy, const float* dhdt, const float* dudx, const float* dudy, const float* dvdx, const float* dvdy, const float* uwind, const float* vwind, const float* k, const float* cg, const float* dsdd, const float* No, float* N);
-template __host__ __device__ void WaveImplicitCell<double>(int ix, int iy, int ib, int qs, int ql, double invdt, double delta, WaveImpCoef<double> ic, WaveSrcCoef<double> cf, const int* LeftBot, const int* LeftTop, const int* RightBot, const int* RightTop, const int* BotLeft, const int* BotRight, const int* TopLeft, const int* TopRight, const int* bslot, const int* slottype, const double* Nbf, const double* sigma, const double* dsigma, const double* theta, const double* costh, const double* sinth, const double* h, const double* u, const double* v, const double* dhdx, const double* dhdy, const double* dhdt, const double* dudx, const double* dudy, const double* dvdx, const double* dvdy, const double* uwind, const double* vwind, const double* k, const double* cg, const double* dsdd, const double* No, double* N);
+template __host__ __device__ void WaveImplicitCell<float>(int ix, int iy, int ib, int qs, int ql, float invdt, float delta, WaveMetric<float> wm, WaveImpCoef<float> ic, WaveSrcCoef<float> cf, const int* LeftBot, const int* LeftTop, const int* RightBot, const int* RightTop, const int* BotLeft, const int* BotRight, const int* TopLeft, const int* TopRight, const int* bslot, const int* slottype, const float* Nbf, const float* sigma, const float* dsigma, const float* theta, const float* costh, const float* sinth, const float* h, const float* u, const float* v, const float* dhdx, const float* dhdy, const float* dhdt, const float* dudx, const float* dudy, const float* dvdx, const float* dvdy, const float* uwind, const float* vwind, const float* k, const float* cg, const float* dsdd, const float* No, float* N);
+template __host__ __device__ void WaveImplicitCell<double>(int ix, int iy, int ib, int qs, int ql, double invdt, double delta, WaveMetric<double> wm, WaveImpCoef<double> ic, WaveSrcCoef<double> cf, const int* LeftBot, const int* LeftTop, const int* RightBot, const int* RightTop, const int* BotLeft, const int* BotRight, const int* TopLeft, const int* TopRight, const int* bslot, const int* slottype, const double* Nbf, const double* sigma, const double* dsigma, const double* theta, const double* costh, const double* sinth, const double* h, const double* u, const double* v, const double* dhdx, const double* dhdy, const double* dhdt, const double* dudx, const double* dudy, const double* dvdx, const double* dvdy, const double* uwind, const double* vwind, const double* k, const double* cg, const double* dsdd, const double* No, double* N);
 
 
 /**
@@ -888,13 +891,15 @@ template <class T> int WaveImplicitCPU(Param XParam, WaveParam XWaveParam, doubl
 				{
 					int ib = XWave.imp.order[s][l0 + k];
 					T delta = calcres(T(XParam.delta), XModel.blocks.level[ib]);
+					T ybo = T(XParam.yo + XModel.blocks.yo[ib]);
 					for (int jy = 0; jy < bw; jy++)
 					{
 						int iy = (sy > 0) ? jy : bw - 1 - jy;
+						WaveMetric<T> wm = WaveMetricCell(XParam.spherical, T(XParam.Radius), delta, ybo, iy);
 						for (int jx = 0; jx < bw; jx++)
 						{
 							int ix = (sx > 0) ? jx : bw - 1 - jx;
-							WaveImplicitCell(ix, iy, ib, XWaveParam.qstart[s], XWaveParam.qlen[s], invdt, delta, ic, cf, XModel.blocks.LeftBot, XModel.blocks.LeftTop, XModel.blocks.RightBot, XModel.blocks.RightTop, XModel.blocks.BotLeft, XModel.blocks.BotRight, XModel.blocks.TopLeft, XModel.blocks.TopRight, XWave.imp.bslot, XWave.imp.slottype, XWave.imp.Nbf, XWave.spec.sigma, XWave.spec.dsigma, XWave.spec.theta, XWave.spec.costh, XWave.spec.sinth, XWave.medium.h, XWave.medium.u, XWave.medium.v, XWave.medium.dhdx, XWave.medium.dhdy, XWave.medium.dhdt, XWave.medium.dudx, XWave.medium.dudy, XWave.medium.dvdx, XWave.medium.dvdy, XWave.medium.uwind, XWave.medium.vwind, XWave.kin.k, XWave.kin.cg, XWave.kin.dsdd, XWave.action_o.N, XWave.action.N);
+							WaveImplicitCell(ix, iy, ib, XWaveParam.qstart[s], XWaveParam.qlen[s], invdt, delta, wm, ic, cf, XModel.blocks.LeftBot, XModel.blocks.LeftTop, XModel.blocks.RightBot, XModel.blocks.RightTop, XModel.blocks.BotLeft, XModel.blocks.BotRight, XModel.blocks.TopLeft, XModel.blocks.TopRight, XWave.imp.bslot, XWave.imp.slottype, XWave.imp.Nbf, XWave.spec.sigma, XWave.spec.dsigma, XWave.spec.theta, XWave.spec.costh, XWave.spec.sinth, XWave.medium.h, XWave.medium.u, XWave.medium.v, XWave.medium.dhdx, XWave.medium.dhdy, XWave.medium.dhdt, XWave.medium.dudx, XWave.medium.dudy, XWave.medium.dvdx, XWave.medium.dvdy, XWave.medium.uwind, XWave.medium.vwind, XWave.kin.k, XWave.kin.cg, XWave.kin.dsdd, XWave.action_o.N, XWave.action.N);
 						}
 					}
 				}
@@ -964,6 +969,7 @@ template <class T> __global__ void __launch_bounds__(WAVEIMP_MAXTHREADS) WaveImp
 
 	int ib = blks[blockIdx.x];
 	T delta = calcres(T(XParam.delta), XBlock.level[ib]);
+	T ybo = T(XParam.yo + XBlock.yo[ib]);
 	int bw = XParam.blkwidth;
 	int p = threadIdx.x;
 	int nf = ic.nfreq;
@@ -986,7 +992,8 @@ template <class T> __global__ void __launch_bounds__(WAVEIMP_MAXTHREADS) WaveImp
 				{
 					WaveImplicitCellSrc(memloc(ic.halowidth, ic.blkmemwidth, ix, iy, ib), ic, cf, XWave.medium.h, XWave.spec.sigma, XWave.spec.dsigma, XWave.action.N, XWave.kin.k, XWave.medium.uwind, XWave.medium.vwind, sc);
 				}
-				WaveImplicitFreq(ix, iy, ib, j, qs, ql, invdt, delta, ic, cf, sc, XBlock.LeftBot, XBlock.LeftTop, XBlock.RightBot, XBlock.RightTop, XBlock.BotLeft, XBlock.BotRight, XBlock.TopLeft, XBlock.TopRight, XWave.imp.bslot, XWave.imp.slottype, XWave.imp.Nbf, XWave.spec.sigma, XWave.spec.dsigma, XWave.spec.theta, XWave.spec.costh, XWave.spec.sinth, XWave.medium.h, XWave.medium.u, XWave.medium.v, XWave.medium.dhdx, XWave.medium.dhdy, XWave.medium.dhdt, XWave.medium.dudx, XWave.medium.dudy, XWave.medium.dvdx, XWave.medium.dvdy, XWave.medium.uwind, XWave.medium.vwind, XWave.kin.k, XWave.kin.cg, XWave.kin.dsdd, XWave.action_o.N, XWave.action.N);
+				WaveMetric<T> wm = WaveMetricCell(XParam.spherical, T(XParam.Radius), delta, ybo, iy);
+				WaveImplicitFreq(ix, iy, ib, j, qs, ql, invdt, delta, wm, ic, cf, sc, XBlock.LeftBot, XBlock.LeftTop, XBlock.RightBot, XBlock.RightTop, XBlock.BotLeft, XBlock.BotRight, XBlock.TopLeft, XBlock.TopRight, XWave.imp.bslot, XWave.imp.slottype, XWave.imp.Nbf, XWave.spec.sigma, XWave.spec.dsigma, XWave.spec.theta, XWave.spec.costh, XWave.spec.sinth, XWave.medium.h, XWave.medium.u, XWave.medium.v, XWave.medium.dhdx, XWave.medium.dhdy, XWave.medium.dhdt, XWave.medium.dudx, XWave.medium.dudy, XWave.medium.dvdx, XWave.medium.dvdy, XWave.medium.uwind, XWave.medium.vwind, XWave.kin.k, XWave.kin.cg, XWave.kin.dsdd, XWave.action_o.N, XWave.action.N);
 			}
 		}
 		__syncthreads();

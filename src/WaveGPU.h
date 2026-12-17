@@ -30,6 +30,7 @@ template <class T> void fillHaloWaveGPU(Param XParam, WaveParam XWaveParam, Bloc
 template <class T> __global__ void UpdateWaveActionGPU(Param XParam, WaveParam XWaveParam, BlockP<T> XBlock, T dt, T alpha, WaveModel<T> XWave);
 template <class T> __global__ void WaveMediumGPU(Param XParam, WaveParam XWaveParam, T invtadv, BlockP<T> XBlock, EvolvingP<T> XEv, T* zb, WaveModel<T> XWave);
 template <class T> __global__ void WaveKinGPU(Param XParam, WaveParam XWaveParam, BlockP<T> XBlock, WaveModel<T> XWave);
+template <class T> __global__ void WaveMetricGradGPU(Param XParam, BlockP<T> XBlock, WaveModel<T> XWave);
 template <class T> __global__ void WaveFluxEdgeGPU(Param XParam, WaveParam XWaveParam, int ispec0, BlockP<T> XBlock, BlockP<T> vblocks, WaveModel<T> XWave);
 template <class T> __global__ void WaveGeoFluxDivGPU(Param XParam, WaveParam XWaveParam, int ispec0, BlockP<T> XBlock, BlockP<T> vblocks, WaveModel<T> XWave);
 template <class T> __global__ void __launch_bounds__(256, 4) WaveSpecPropGPU(Param XParam, WaveParam XWaveParam, T dt, BlockP<T> XBlock, WaveModel<T> XWave);

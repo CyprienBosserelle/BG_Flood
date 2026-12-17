@@ -41,6 +41,9 @@ struct WaveSnapCoef
 	bool dissipforce; // wave force from the breaking dissipation (SnapWave) instead of the radiation stress gradients
 	int mwind;
 	T delta0;
+	bool spherical;
+	T Radius;
+	T yo; // origin of the model in y (latitude, only used on a spherical grid)
 	T wavedepthmin;
 	T dtheta;
 	T g;

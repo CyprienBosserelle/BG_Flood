@@ -59,13 +59,16 @@ template <class T> double CalcWavedtmaxCPU(Param XParam, WaveParam XWaveParam, M
 	for (int ibl = 0; ibl < XParam.nblk; ibl++)
 	{
 		ib = XModel.blocks.active[ibl];
+		T delta = calcres(T(XParam.delta), XModel.blocks.level[ib]);
+		T ybo = T(XParam.yo + XModel.blocks.yo[ib]);
 		for (int iy = 0; iy < XParam.blkwidth; iy++)
 		{
+			WaveMetric<T> wm = WaveMetricCell(XParam.spherical, T(XParam.Radius), delta, ybo, iy);
 			for (int ix = 0; ix < XParam.blkwidth; ix++)
 			{
 				int i = memloc(XParam.halowidth, XParam.blkmemwidth, ix, iy, ib);
 				T h = WaveDepth(i, XWaveParam.wavewaterlevel, XParam.zsinit, XModel.evolv.h, XModel.zb);
-				XWave.time.dtmax[i] = CalcWavedtCell(i, XModel.blocks.level[ib], h, T(XParam.delta), T(XParam.g), T(XWaveParam.wavedepthmin), T(XWaveParam.waveCFL), XWaveParam.wavecurrent, XModel.evolv.u, XModel.evolv.v, XWave.spec.sigma);
+				XWave.time.dtmax[i] = CalcWavedtCell(i, XModel.blocks.level[ib], h, T(XParam.delta), wm.cm, T(XParam.g), T(XWaveParam.wavedepthmin), T(XWaveParam.waveCFL), XWaveParam.wavecurrent, XModel.evolv.u, XModel.evolv.v, XWave.spec.sigma);
 			}
 		}
 	}
@@ -294,6 +297,25 @@ template <class T> void WavePrepCPU(Param XParam, WaveParam XWaveParam, double t
 	gradientC(XParam, XModel.blocks, XWave.medium.u, XWave.medium.dudx, XWave.medium.dudy);
 	gradientC(XParam, XModel.blocks, XWave.medium.v, XWave.medium.dvdx, XWave.medium.dvdy);
 
+	// Spherical grid: the gradient functions use the cell size at the equator
+	if (XParam.spherical)
+	{
+		for (int ibl = 0; ibl < XParam.nblk; ibl++)
+		{
+			ib = XModel.blocks.active[ibl];
+			T delta = calcres(T(XParam.delta), XModel.blocks.level[ib]);
+			T ybo = T(XParam.yo + XModel.blocks.yo[ib]);
+			for (int iy = 0; iy < XParam.blkwidth; iy++)
+			{
+				WaveMetric<T> wm = WaveMetricCell(XParam.spherical, T(XParam.Radius), delta, ybo, iy);
+				for (int ix = 0; ix < XParam.blkwidth; ix++)
+				{
+					WaveMetricGradCell(memloc(XParam.halowidth, XParam.blkmemwidth, ix, iy, ib), wm.cm, XWave.medium.dhdx, XWave.medium.dudx, XWave.medium.dvdx);
+				}
+			}
+		}
+	}
+
 	// Kinematics in all cells including the halo (needed for the face velocities)
 	for (int ibl = 0; ibl < XParam.nblk; ibl++)
 	{
@@ -322,7 +344,7 @@ template void WavePrepCPU<double>(Param XParam, WaveParam XWaveParam, double tad
  * 3. upwind fluxes through the left (ix = 0..blkwidth) and bottom (iy = 0..blkwidth) faces of the cells
  * 3b. boundary conditions: the fluxes through the faces on the domain boundary are overwritten for each wave boundary segment (WavebndFluxCPU)
  * 4. coarse/fine flux correction in the halo (fillHaloLRFluxC / fillHaloBTFluxC, as for the flow fluxes) so the scheme is conservative across resolution changes
- * 5. flux divergence
+ * 5. flux divergence (with the metric terms of a spherical grid, see WaveMetric)
  *
  * @param XParamN Light copy of XParam with theta = wavetheta (used for the limited gradients of N)
  */
@@ -389,11 +411,13 @@ template <class T> void WaveGeoPropCPU(Param XParam, Param XParamN, WaveParam XW
 			int ib = ibv % nb;
 			int j = ibv / nb;
 			T delta = calcres(T(XParam.delta), XBlock.level[ib]);
+			T ybo = T(XParam.yo + XBlock.yo[ib]);
 			for (int iy = 0; iy < bw; iy++)
 			{
+				WaveMetric<T> wm = WaveMetricCell(XParam.spherical, T(XParam.Radius), delta, ybo, iy);
 				for (int ix = 0; ix < bw; ix++)
 				{
-					WaveGeoDivCell(ix, iy, ib, ispec0 + j, j * stride, XParam.halowidth, XParam.blkmemwidth, stride, delta, XWave.work.Fx, XWave.work.Fy, XWave.adv.dN);
+					WaveGeoDivCell(ix, iy, ib, ispec0 + j, j * stride, XParam.halowidth, XParam.blkmemwidth, stride, delta, wm, XWave.work.Fx, XWave.work.Fy, XWave.adv.dN);
 				}
 			}
 		}
@@ -485,12 +509,15 @@ template <class T> void WaveSpecPropCPU(Param XParam, WaveParam XWaveParam, T dt
 	for (int ibl = 0; ibl < XParam.nblk; ibl++)
 	{
 		ib = XBlock.active[ibl];
+		T delta = calcres(T(XParam.delta), XBlock.level[ib]);
+		T ybo = T(XParam.yo + XBlock.yo[ib]);
 		for (int iy = 0; iy < XParam.blkwidth; iy++)
 		{
+			WaveMetric<T> wm = WaveMetricCell(XParam.spherical, T(XParam.Radius), delta, ybo, iy);
 			for (int ix = 0; ix < XParam.blkwidth; ix++)
 			{
 				int i = memloc(XParam.halowidth, XParam.blkmemwidth, ix, iy, ib);
-				WaveSpecPropCell(i, dt, XWaveParam.nfreq, XWaveParam.ndir, XWaveParam.specstride, XWaveParam.wavesolver, XWaveParam.refraction, XWaveParam.freqshift, XWaveParam.dirsector, T(XWaveParam.wavetheta), T(XWaveParam.dtheta), T(XWaveParam.ctmax), T(XWaveParam.wavedepthmin), XWave.spec.costh, XWave.spec.sinth, XWave.spec.dsigma, XWave.medium.h, XWave.medium.u, XWave.medium.v, XWave.medium.dhdx, XWave.medium.dhdy, XWave.medium.dhdt, XWave.medium.dudx, XWave.medium.dudy, XWave.medium.dvdx, XWave.medium.dvdy, XWave.kin.k, XWave.kin.cg, XWave.kin.dsdd, XWave.action.N, XWave.adv.dN);
+				WaveSpecPropCell(i, dt, XWaveParam.nfreq, XWaveParam.ndir, XWaveParam.specstride, XWaveParam.wavesolver, XWaveParam.refraction, XWaveParam.freqshift, XWaveParam.dirsector, T(XWaveParam.wavetheta), T(XWaveParam.dtheta), T(XWaveParam.ctmax), T(XWaveParam.wavedepthmin), wm.tanr, XWave.spec.costh, XWave.spec.sinth, XWave.spec.dsigma, XWave.medium.h, XWave.medium.u, XWave.medium.v, XWave.medium.dhdx, XWave.medium.dhdy, XWave.medium.dhdt, XWave.medium.dudx, XWave.medium.dudy, XWave.medium.dvdx, XWave.medium.dvdy, XWave.kin.k, XWave.kin.cg, XWave.kin.dsdd, XWave.action.N, XWave.adv.dN);
 			}
 		}
 	}
@@ -568,11 +595,13 @@ template <class T> void WaveForceCPU(Param XParam, WaveParam XWaveParam, BlockP<
 	{
 		int ib = XBlock.active[ibl];
 		T delta = calcres(T(XParam.delta), XBlock.level[ib]);
+		T ybo = T(XParam.yo + XBlock.yo[ib]);
 		for (int iy = 0; iy < XParam.blkwidth; iy++)
 		{
+			WaveMetric<T> wm = WaveMetricCell(XParam.spherical, T(XParam.Radius), delta, ybo, iy);
 			for (int ix = 0; ix < XParam.blkwidth; ix++)
 			{
-				WaveForceCell(ix, iy, ib, XParam.halowidth, XParam.blkmemwidth, delta, T(XWaveParam.wavedepthmin), XWave.medium.h, XWave.force.Sxx, XWave.force.Sxy, XWave.force.Syy, XWave.force.Fx, XWave.force.Fy);
+				WaveForceCell(ix, iy, ib, XParam.halowidth, XParam.blkmemwidth, delta, wm, T(XWaveParam.wavedepthmin), XWave.medium.h, XWave.force.Sxx, XWave.force.Sxy, XWave.force.Syy, XWave.force.Fx, XWave.force.Fy);
 			}
 		}
 	}

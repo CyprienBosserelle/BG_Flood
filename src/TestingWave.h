@@ -20,12 +20,13 @@
 #include "WaveCPU.h"
 #include "WaveGroup.h"
 
-// Wave model tests (see Testing.cu, tests 20 to 24)
+// Wave model tests (see Testing.cu, tests 20 to 25)
 bool WaveTestExplicit(int gpu);
 bool WaveTestImplicit(int gpu);
 bool WaveTestGroups(int gpu);
 bool WaveTestCoupling(int gpu);
 bool WaveTestSnap(int gpu);
+bool WaveTestSpherical(int gpu);
 
 // End of global definition
 #endif

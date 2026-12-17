@@ -9,6 +9,21 @@ where $c_x, c_y$ are the group velocity plus the current, $c_\theta$ is the refr
 
 The two engines solve the same equation with the same physics. They differ in the way they march in time.
 
+### Spherical grid
+On a longitude/latitude grid (`spherical = 1`) the propagation in space is written with the longitude $\lambda$, the latitude $\phi$ and the radius of the Earth $R$ (`Radius`):
+
+$$
+\frac{\partial N}{\partial t} + \frac{1}{R\cos\phi}\left(\frac{\partial c_x N}{\partial \lambda} + \frac{\partial c_y \cos\phi\, N}{\partial \phi}\right) + \frac{\partial c_\sigma N}{\partial \sigma} + \frac{\partial c_\theta N}{\partial \theta} = \frac{S_{tot}}{\sigma}
+$$
+
+and the turning of the waves along a great circle is added to the refraction (with $\theta$ anticlockwise from the East, as in SWAN and WAVEWATCH III):
+
+$$
+c_\theta = c_{\theta,\,refraction} - \frac{c_g \cos\theta \tan\phi}{R}
+$$
+
+The equation is discretised with the same finite volumes as the flow: the fluxes are multiplied by the length of the faces and divided by the area of the cells.
+
 ## Implicit engine (wavemodel = 1)
 The implicit engine is similar to SWAN: first order upwind in space, implicit in time, solved with the four-sweep Gauss-Seidel technique (each sweep propagates the waves travelling in one quadrant of directions; on the GPU the cells are processed along diagonal fronts). It is unconditionally stable so the wave model only needs to be updated every `dtcouple` seconds:
 
@@ -107,6 +122,17 @@ These cases are run as part of the inbuilt tests (`test = 20` and `test = 21`).
 | Battjes and Janssen breaking on a beach, Hs at 1.65 m depth | implicit | 1.097 m | 1.096 m (1D energy flux balance) |
 | Uniform wave field with Neumann lateral boundaries | both | max deviation < 0.001 m | 0 |
 
+## Spherical grid
+These cases are part of the inbuilt test `test = 25` (5-degree directional bins, SnapWave-like engine (wavemodel 4) included):
+
+| Case | Explicit (2) | Implicit (1) | SnapWave-like (4) | Theory |
+|---|---|---|---|---|
+| Swell across an ocean basin (36 to 60 degrees North, 0.5 degree cells), direction at 24 degrees from the boundary (250 degrees at the boundary) | 268.2 deg | 268.9 deg | 268.1 deg | 268.0 deg (great circle rays) |
+| Same case, Hs | 1.015 m | 1.011 m | 1.017 m | 1.016 m |
+| Swell to the North from 20 to 50 degrees North, 2 resolution levels, Hs | 1.227 m | 1.241 m | 1.231 m | 1.225 m (convergence of the meridians) |
+| Refraction of 30 deg waves on a slope at 60 degrees North, direction at 7.9 m depth | 21.2 deg | 21.6 deg | 21.1 deg | 21.3 deg (Snell's law) |
+| Same case, Hs | 1.001 m | 1.006 m | 0.998 m | 1.004 m |
+
 ## Shoaling and refraction
 The figures below are made with `tools/Validation/wave_shoaling_refraction.py`, which builds the cases (a planar slope from 20 m to 3 m depth, T = 8 s, narrow directional spreading), runs both engines and compares the steady state with linear wave theory:
 
@@ -131,3 +157,4 @@ Other validations done during the development:
 * The implicit engine solves the steady state (or a large implicit step) at each update: waves don't travel at their group velocity between updates. Use the nonstationary mode, a shorter `dtcouple` or the explicit engine when the travel time across the domain matters.
 * With very narrow directional spectra and strong refraction, `wavecdd < 1` (less diffusive) can produce oscillations; keep the default (1) unless you need it.
 * The explicit engine time step is limited by the group velocity of the lowest frequency in the deepest/finest cells. On refined meshes the wave model may sub-cycle many times per flow step.
+* On a spherical grid the turning of the direction by the curvature of the parallels is applied to the group velocity but not to the currents (as in SWAN and WAVEWATCH III). The refraction by the current gradients is included.

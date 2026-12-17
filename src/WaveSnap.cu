@@ -38,6 +38,10 @@
 * refraction scheme are removed, cells are not frozen once converged, the convergence criterion is that of the implicit
 * solver (Hs), infragravity wave number from the infragravity frequency, no vegetation.
 *
+* Spherical grid: the rays are followed on cells that are cm*delta wide and delta high (see WaveMetric), the waves turn relative to
+* the local East along a great circle (- cg cos(theta) tan(latitude)/Radius in ctheta) and the convergence of the meridians adds
+* - cg sin(theta) tan(latitude)/Radius E to the left hand side of the balance.
+*
 * Units: the energy is variance based (m2), i.e. the SnapWave energy (J/m2) divided by rho g. Storage:
 *   action.N: E(theta)/sigma0; action_o.N: wave action A(theta) (wind growth only); adv.dN: infragravity energy (snapig only);
 *   kin.k, kin.cg: local wave number and group velocity.
@@ -167,6 +171,9 @@ template <class T> WaveSnapCoef<T> WaveSnapCoefMake(const Param& XParam, const W
 	sc.dissipforce = XWaveParam.snapforce == 0;
 	sc.mwind = XWaveParam.snapmwind;
 	sc.delta0 = T(XParam.delta);
+	sc.spherical = XParam.spherical;
+	sc.Radius = T(XParam.Radius);
+	sc.yo = T(XParam.yo);
 	sc.wavedepthmin = T(XWaveParam.wavedepthmin);
 	sc.dtheta = T(XWaveParam.dtheta);
 	sc.g = T(XParam.g);
@@ -233,8 +240,10 @@ template <class T> __host__ __device__ __forceinline__ T WaveSnapRefrac(T sig, T
  * slope: where the depth changes a lot within a cell the angle can be several radians (backward waves), so it is limited
  * to refmax. Central differences are only used alone up to one direction bin per cell. Above that the weight of the upwind
  * scheme increases gradually (so that the scheme does not switch from one cell, or one iteration, to the next).
+ *
+ * @param tanr tan(latitude)/Radius: turning along a great circle on a spherical grid (0 on a cartesian grid)
  */
-template <class T> __host__ __device__ __forceinline__ T WaveSnapCtheta(int nd, T cr, T ctmax, T cg, T delta, T dth, T refmax, bool upwind, T dhdx, T dhdy, const T* costh, const T* sinth, T* ct)
+template <class T> __host__ __device__ __forceinline__ T WaveSnapCtheta(int nd, T cr, T ctmax, T cg, T delta, T dth, T refmax, bool upwind, T tanr, T dhdx, T dhdy, const T* costh, const T* sinth, T* ct)
 {
 	T slope = sqrt(dhdx * dhdx + dhdy * dhdy);
 	T lim = ctmax;
@@ -242,11 +251,11 @@ template <class T> __host__ __device__ __forceinline__ T WaveSnapCtheta(int nd, 
 	{
 		lim = utils::min(lim, refmax * cg / delta);
 	}
-	T cmax = cr * slope; // maximum over the directions
+	T cmax = cr * slope + cg * T(fabs(tanr)); // maximum over the directions
 	T f = (cmax > lim) ? lim / cmax : T(1.0);
 	for (int d = 0; d < nd; d++)
 	{
-		ct[d] = f * cr * (dhdx * sinth[d] - dhdy * costh[d]);
+		ct[d] = f * cr * (dhdx * sinth[d] - dhdy * costh[d]) - f * cg * costh[d] * tanr;
 	}
 	T nbins = f * cmax * delta / (cg * dth); // direction bins crossed per cell
 	return upwind ? T(1.0) : ((nbins > T(1.0)) ? T(1.0) - T(1.0) / nbins : T(0.0));
@@ -495,8 +504,10 @@ __host__ __device__ __forceinline__ WaveSnapNbr WaveSnapFind(int ix, int iy, int
  *
  * D/E is calculated from the energy interpolated at the upwind points (SnapWave), which makes the update of a cell
  * explicit in its nonlinear terms. The weight of a zero gradient boundary (the cell itself) goes to the left hand side.
+ *
+ * @param wm Metric terms of the cell on a spherical grid (WaveMetricCell)
  */
-template <class T> __host__ __device__ __forceinline__ void WaveSnapCell(int ix, int iy, int ib, T delta, WaveSnapCoef<T> sc, const int* LeftBot, const int* LeftTop, const int* RightBot, const int* RightTop, const int* BotLeft, const int* BotRight, const int* TopLeft, const int* TopRight, const int* bslot, const int* slottype, const T* Nbf, const T* costh, const T* sinth, const T* h, const T* dhdx, const T* dhdy, const T* uwind, const T* vwind, T* k, T* cg, T* N, T* A, T* Eig)
+template <class T> __host__ __device__ __forceinline__ void WaveSnapCell(int ix, int iy, int ib, T delta, WaveMetric<T> wm, WaveSnapCoef<T> sc, const int* LeftBot, const int* LeftTop, const int* RightBot, const int* RightTop, const int* BotLeft, const int* BotRight, const int* TopLeft, const int* TopRight, const int* bslot, const int* slottype, const T* Nbf, const T* costh, const T* sinth, const T* h, const T* dhdx, const T* dhdy, const T* uwind, const T* vwind, T* k, T* cg, T* N, T* A, T* Eig)
 {
 	const int nd = sc.ndir;
 	const int stride = sc.stride;
@@ -549,7 +560,7 @@ template <class T> __host__ __device__ __forceinline__ void WaveSnapCell(int ix,
 	for (int d = 0; d < nd; d++)
 	{
 		T c = costh[d], s = sinth[d];
-		T ac = fabs(c), as = fabs(s);
+		T ac = fabs(c) / wm.cm, as = fabs(s); // number of cells crossed in x and y over a distance delta
 		int sx = (c > T(0.0)) ? -1 : 1, sy = (s > T(0.0)) ? -1 : 1;
 		bool xdom = ac >= as;
 		T wd = xdom ? as / ac : ac / as; // weight of the corner neighbour
@@ -620,7 +631,7 @@ template <class T> __host__ __device__ __forceinline__ void WaveSnapCell(int ix,
 		}
 		Ep[d] = ep;
 		Ek += ep * dth;
-		dg[d] = sc.invdt + (T(1.0) - wown) * cgc * ids;
+		dg[d] = sc.invdt + utils::max((T(1.0) - wown) * cgc * ids - cgc * s * wm.tanr, T(0.0)); // last term: convergence of the meridians
 		rh[d] = fe * ids;
 
 		if (sc.ig)
@@ -683,7 +694,7 @@ template <class T> __host__ __device__ __forceinline__ void WaveSnapCell(int ix,
 	T wup = T(1.0);
 	if (sc.refraction)
 	{
-		wup = WaveSnapCtheta(nd, WaveSnapRefrac(sig, kh), T(0.25) * sig, cgc, delta, dth, sc.refmax, sc.upwindtheta, dhdx[i], dhdy[i], costh, sinth, ct);
+		wup = WaveSnapCtheta(nd, WaveSnapRefrac(sig, kh), T(0.25) * sig, cgc, delta, dth, sc.refmax, sc.upwindtheta, wm.tanr, dhdx[i], dhdy[i], costh, sinth, ct);
 	}
 
 	if (sc.wind)
@@ -712,7 +723,7 @@ template <class T> __host__ __device__ __forceinline__ void WaveSnapCell(int ix,
 			{
 				T cw = (uw * costh[d] + vw * sinth[d]) / u10;
 				T spr = (cw > T(0.0)) ? pow(cw, T(sc.mwind)) / sprsum : T(0.0);
-				T ds = delta / utils::max(fabs(costh[d]), fabs(sinth[d]));
+				T ds = delta / utils::max(T(fabs(costh[d])) / wm.cm, T(fabs(sinth[d])));
 				WaveSnapWind(sc.g, u10, hc, cgc, Ek, Ak, spr, utils::max(twopi * Aa[d] / Ep[d], T(1.0)), ds, SE, SA);
 			}
 			size_t is = specloc(stride, d, i);
@@ -780,7 +791,7 @@ template <class T> __host__ __device__ __forceinline__ void WaveSnapCell(int ix,
 		}
 		if (sc.refraction)
 		{
-			wup = WaveSnapCtheta(nd, WaveSnapRefrac(sigig, kig * hc), T(0.25) * sigig, cgc, delta, dth, sc.refmax, sc.upwindtheta, dhdx[i], dhdy[i], costh, sinth, ct);
+			wup = WaveSnapCtheta(nd, WaveSnapRefrac(sigig, kig * hc), T(0.25) * sigig, cgc, delta, dth, sc.refmax, sc.upwindtheta, wm.tanr, dhdx[i], dhdy[i], costh, sinth, ct);
 		}
 		for (int d = 0; d < nd; d++)
 		{
@@ -1056,10 +1067,11 @@ template <class T> int WaveSnapCPU(Param XParam, WaveParam XWaveParam, double ti
 					for (int jy = 0; jy < bw; jy++)
 					{
 						int iy = (sy > 0) ? jy : bw - 1 - jy;
+						WaveMetric<T> wm = WaveMetricCell(sc.spherical, sc.Radius, delta, sc.yo + B.yo[ib], iy);
 						for (int jx = 0; jx < bw; jx++)
 						{
 							int ix = (sx > 0) ? jx : bw - 1 - jx;
-							WaveSnapCell(ix, iy, ib, delta, sc, B.LeftBot, B.LeftTop, B.RightBot, B.RightTop, B.BotLeft, B.BotRight, B.TopLeft, B.TopRight, XWave.imp.bslot, XWave.imp.slottype, XWave.imp.Nbf, XWave.spec.costh, XWave.spec.sinth, XWave.medium.h, XWave.medium.dhdx, XWave.medium.dhdy, XWave.medium.uwind, XWave.medium.vwind, XWave.kin.k, XWave.kin.cg, XWave.action.N, XWave.action_o.N, XWave.adv.dN);
+							WaveSnapCell(ix, iy, ib, delta, wm, sc, B.LeftBot, B.LeftTop, B.RightBot, B.RightTop, B.BotLeft, B.BotRight, B.TopLeft, B.TopRight, XWave.imp.bslot, XWave.imp.slottype, XWave.imp.Nbf, XWave.spec.costh, XWave.spec.sinth, XWave.medium.h, XWave.medium.dhdx, XWave.medium.dhdy, XWave.medium.uwind, XWave.medium.vwind, XWave.kin.k, XWave.kin.cg, XWave.action.N, XWave.action_o.N, XWave.adv.dN);
 						}
 					}
 				}
@@ -1116,6 +1128,7 @@ template <class T> __global__ void WaveSnapLevelGPU(WaveSnapCoef<T> sc, int swee
 	int q = threadIdx.x;
 	T delta = calcres(sc.delta0, XBlock.level[ib]);
 	int iy = (WaveSnapSy(sweep) > 0) ? q : bw - 1 - q;
+	WaveMetric<T> wm = WaveMetricCell(sc.spherical, sc.Radius, delta, sc.yo + XBlock.yo[ib], iy);
 
 	for (int t = 0; t < 3 * bw - 2; t++)
 	{
@@ -1123,7 +1136,7 @@ template <class T> __global__ void WaveSnapLevelGPU(WaveSnapCoef<T> sc, int swee
 		if (p >= 0 && p < bw)
 		{
 			int ix = (WaveSnapSx(sweep) > 0) ? p : bw - 1 - p;
-			WaveSnapCell(ix, iy, ib, delta, sc, XBlock.LeftBot, XBlock.LeftTop, XBlock.RightBot, XBlock.RightTop, XBlock.BotLeft, XBlock.BotRight, XBlock.TopLeft, XBlock.TopRight, XWave.imp.bslot, XWave.imp.slottype, XWave.imp.Nbf, XWave.spec.costh, XWave.spec.sinth, XWave.medium.h, XWave.medium.dhdx, XWave.medium.dhdy, XWave.medium.uwind, XWave.medium.vwind, XWave.kin.k, XWave.kin.cg, XWave.action.N, XWave.action_o.N, XWave.adv.dN);
+			WaveSnapCell(ix, iy, ib, delta, wm, sc, XBlock.LeftBot, XBlock.LeftTop, XBlock.RightBot, XBlock.RightTop, XBlock.BotLeft, XBlock.BotRight, XBlock.TopLeft, XBlock.TopRight, XWave.imp.bslot, XWave.imp.slottype, XWave.imp.Nbf, XWave.spec.costh, XWave.spec.sinth, XWave.medium.h, XWave.medium.dhdx, XWave.medium.dhdy, XWave.medium.uwind, XWave.medium.vwind, XWave.kin.k, XWave.kin.cg, XWave.action.N, XWave.action_o.N, XWave.adv.dN);
 		}
 		__syncthreads();
 	}

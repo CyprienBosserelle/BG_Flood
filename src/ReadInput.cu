@@ -2692,7 +2692,13 @@ void checkwaveparamsanity(Param& XParam, WaveParam& XWaveParam, Forcing<float>& 
 	}
 	if (XParam.spherical)
 	{
-		log("WARNING: The wave model propagation is only implemented for cartesian grids (the spherical metric terms are ignored).");
+		// The metric terms (cos(latitude), tan(latitude)) are singular at the poles
+		if (utils::max(std::abs(XParam.yo), std::abs(XParam.ymax)) >= 90.0)
+		{
+			log("ERROR: the wave model cannot be used in spherical coordinates on a domain that reaches a pole (latitudes " + std::to_string(XParam.yo) + " to " + std::to_string(XParam.ymax) + ")");
+			exit(1);
+		}
+		log("Wave model in spherical coordinates (great circle propagation)");
 	}
 	if (std::abs(XParam.grdalpha) > 0.0 && !std::isnan(XParam.grdalpha))
 	{

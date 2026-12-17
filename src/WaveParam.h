@@ -39,7 +39,7 @@ public:
 	bool waveflowcoupling = true; // Feed the wave forces (radiation stress gradient) back to the flow model (only relevant when both models are running)
 	int wavesolver = 2; // (wavemodel = 2 only) Explicit propagation scheme for the action balance equation (1: first order upwind with forward Euler time stepping, 2: second order upwind (MUSCL reconstruction with a limiter) with second order (Heun / SSP-RK2) time stepping [Default])
 	double wavetheta = 1.0; // Slope limiter parameter for the second order upwind scheme, wavetheta in [1,2] (1: minmod, the most diffusive but most robust [Default], 2: superbee, the least diffusive)
-	bool refraction = true; // Switch for depth and current induced refraction (propagation in theta-space, SWAN REFRAC)
+	bool refraction = true; // Switch for depth and current induced refraction, and great circle turning on a spherical grid (propagation in theta-space, SWAN REFRAC)
 	bool freqshift = true; // Switch for the frequency shift due to time varying depth and currents (propagation in sigma-space, SWAN FSHIFT)
 	int wavebinchunk = 0; // Number of spectral bins propagated together in one batch (one kernel launch) in geographic space. 0 (default): ndir bins (one frequency). Larger values are faster on the GPU but need 4*wavebinchunk extra 2D arrays of memory (wavebinchunk = nspec is the fastest)
 	int nchunk = 0; // Calculated in sanity check from wavebinchunk (number of bins per batch)

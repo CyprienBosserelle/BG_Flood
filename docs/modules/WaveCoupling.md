@@ -22,6 +22,8 @@ F_x = -\left(\frac{\partial S_{xx}}{\partial x} + \frac{\partial S_{xy}}{\partia
 F_y = -\left(\frac{\partial S_{xy}}{\partial x} + \frac{\partial S_{yy}}{\partial y}\right)
 $$
 
+On a spherical grid the gradients in $x$ use the width of the cells at their latitude $\phi$, and the divergence of the radiation stresses has two more terms because the directions of the East and the North change along a parallel: $2 S_{xy}\tan\phi/R$ in $F_x$ and $(S_{yy} - S_{xx})\tan\phi/R$ in $F_y$, where $R$ is the radius of the Earth.
+
 The force is applied to the flow together with the bottom friction in a simple semi-implicit step:
 
 $$
@@ -90,6 +92,8 @@ $$
 | Momentum balance in the surf zone (mean relative difference) | 1.2 % |
 | Wave set-up at the shoreline | 0.13 m |
 | Mean cross-shore velocity | < 0.005 m/s |
+
+The same balance is checked on a spherical grid at 60 degrees North in `test = 25`: the mean relative difference is 1.6 % on the GPU and 4.6 % on the CPU. Most of it comes from the rounding errors of the area of the cells of the flow model (`calcCM`) in single precision on fine grids (20 m here).
 
 A longshore current test with oblique waves (20 deg) gives a steady longshore current balanced by the bottom friction (alongshore wave force vs $\rho c_f |U| v$ within 4-7 % in the inner surf zone).
 

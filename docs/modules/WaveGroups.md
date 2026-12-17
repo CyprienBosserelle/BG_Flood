@@ -121,7 +121,10 @@ Other validations done during the development (flat bed and beach):
 * on a 1:40 beach the infragravity wave height grows from 0.12 m offshore to 0.30 m near the shoreline, the wave set-up is 0.11 m at the shoreline, and the roller moves the set-up shoreward;
 * without the bound wave at the offshore boundary the infragravity waves offshore are not related to the wave groups (correlation -0.17 instead of -0.63): the bound wave must be imposed for a consistent infragravity wave field.
 
+The inbuilt test `test = 25` runs the same beach on a cartesian grid and on a spherical grid at the equator. The wave height, roller energy and water level are the same (maximum differences of 0.04 mm, 0.003 J/m2 and 0.06 mm).
+
 # Beware
+* On a spherical grid the phases of the wave components at the boundary are calculated on a plane, with the length of a degree of longitude at the middle latitude of the domain. This is accurate for the coastal domains this engine is made for, not for domains that cover several degrees of latitude.
 * Use an absorbing flow boundary (type 3) on the wave group side. A Dirichlet boundary (type 2) imposes the bound wave but reflects the outgoing infragravity waves back into the domain.
 * Use Neumann wave and flow boundaries (type 1) on the lateral sides. For the flow use `aoibnd = 1` rather than `top = 1` and `bot = 1`: a flow side segment claims the whole corner blocks, so `top`/`bot` would take the corner blocks away from the `left` flow boundary (and the bound wave would not be imposed there). With absorbing lateral wave boundaries the oblique directions leave the domain and the wave energy decreases away from the boundary in narrow domains.
 * The flat bed to the first breaking should be resolved with enough cells per wave group length. The short waves themselves are not resolved: the mesh resolution is set by the wave groups, the infragravity waves and the beach profile (typically 2-10 m in the surf zone).

@@ -508,6 +508,7 @@ template <class T> Loop<T> InitLoop(Param &XParam, Model<T> &XModel)
 	Loop<T> XLoop;
 	XLoop.atmpuni = T(XParam.Paref);
 	XLoop.totaltime = XParam.totaltime;
+	XLoop.dt = 0.0; // FlowCPU applies the boundaries of the first step before dt is calculated
 	XLoop.nextoutputtime = XModel.OutputT[0];
 	
 	// Prepare output files

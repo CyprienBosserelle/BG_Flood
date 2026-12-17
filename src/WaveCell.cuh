@@ -46,6 +46,66 @@ __host__ __device__ __forceinline__ size_t specloc(int specstride, int ispec, in
 
 
 /**
+ * @brief Metric terms of one cell of a spherical (longitude, latitude) grid (all neutral on a cartesian grid).
+ *
+ * Same convention as the flow solvers (see calcCM and calcFM in Spherical.cu): the cells are delta x delta (m) at the equator,
+ * the length of the left and right faces is delta, the length of the bottom and top faces is fm*delta and the area is cm*delta^2.
+ */
+template <class T>
+struct WaveMetric
+{
+	T cm;   // cell area / delta^2 (also the cell width in x / delta), 1 on a cartesian grid
+	T fmb;  // length of the bottom face / delta (cos(latitude) of the face), 1 on a cartesian grid
+	T fmt;  // length of the top face / delta, 1 on a cartesian grid
+	T tanr; // tan(latitude) / Radius (1/m), 0 on a cartesian grid
+};
+
+/**
+ * @brief Metric terms of the cells of row iy of a block. See WaveMetric.
+ *
+ * Inline version of calcCM and calcFM (Spherical.cu) for the wave kernels (see the note at the top of the file), with
+ * the area factor written as cm = cos(phi) sin(dphi)/dphi. This is the same as (sin(phi + dphi) - sin(phi - dphi)) / (2 dphi)
+ * without the loss of precision of the difference in single precision on fine grids.
+ *
+ * @tparam T Data type (float or double)
+ * @param spherical Spherical grid (XParam.spherical)
+ * @param Radius Radius of the sphere (m)
+ * @param delta Cell size (m) at the level of the block (from XParam.delta)
+ * @param ybo Latitude (degrees) of the centre of the first row of cells of the block (XParam.yo + XBlock.yo[ib])
+ * @param iy Index in the y direction
+ */
+template <class T> __host__ __device__ __forceinline__ WaveMetric<T> WaveMetricCell(bool spherical, T Radius, T delta, T ybo, int iy)
+{
+	WaveMetric<T> wm;
+	wm.cm = T(1.0);
+	wm.fmb = T(1.0);
+	wm.fmt = T(1.0);
+	wm.tanr = T(0.0);
+	if (spherical)
+	{
+		T dphi = T(0.5) * delta / Radius; // half of the cell height (rad)
+		T phi = ybo * T(pi / 180.0) + T(2 * iy) * dphi;
+		T cphi = cos(phi);
+		wm.cm = cphi * sin(dphi) / dphi;
+		wm.fmb = cos(phi - dphi);
+		wm.fmt = cos(phi + dphi);
+		wm.tanr = sin(phi) / (cphi * Radius);
+	}
+	return wm;
+}
+
+/**
+ * @brief Convert the x gradients of the medium of one cell to a spherical grid (the gradient functions use the cell size at the equator).
+ */
+template <class T> __host__ __device__ __forceinline__ void WaveMetricGradCell(int i, T cm, T* __restrict__ dhdx, T* __restrict__ dudx, T* __restrict__ dvdx)
+{
+	dhdx[i] = dhdx[i] / cm;
+	dudx[i] = dudx[i] / cm;
+	dvdx[i] = dvdx[i] / cm;
+}
+
+
+/**
  * @brief Integral quantities of the spectrum of one cell needed by the source terms (computed from the current action density).
  */
 template <class T>
@@ -345,9 +405,10 @@ template <class T> __host__ __device__ __forceinline__ void CalcWaveBulkCell(int
 /**
  * @brief Maximum stable explicit wave time step in a single cell.
  *
- * Based on the geographic propagation CFL: dt = CFL * delta / (sqrt(2) * (cg_max + |U|))
+ * Based on the geographic propagation CFL: dt = CFL * cm * delta / (sqrt(2) * (cg_max + |U|))
  * where cg_max is the group velocity of the lowest frequency (the fastest component for a given depth)
- * and sqrt(2) accounts for the unsplit 2D upwind scheme (|cos|+|sin| <= sqrt(2)).
+ * and sqrt(2) accounts for the unsplit 2D upwind scheme (|cos|+|sin| <= sqrt(2)). cm*delta is the width of the cell in x
+ * on a spherical grid (cm = 1 on a cartesian grid, see WaveMetric).
  *
  * The spectral space Courant numbers (refraction and frequency shift) are not included here: the spectral
  * propagation velocities are clipped so that their Courant number does not exceed ctmax (see WaveSpecPropCell).
@@ -355,7 +416,7 @@ template <class T> __host__ __device__ __forceinline__ void CalcWaveBulkCell(int
  * @tparam T Data type (float or double)
  * @return Time step (s). Huge value for dry cells
  */
-template <class T> __host__ __device__ __forceinline__ T CalcWavedtCell(int i, int level, T h, T delta0, T g, T wavedepthmin, T waveCFL, bool wavecurrent, const T* __restrict__ evu, const T* __restrict__ evv, const T* __restrict__ sigma)
+template <class T> __host__ __device__ __forceinline__ T CalcWavedtCell(int i, int level, T h, T delta0, T cm, T g, T wavedepthmin, T waveCFL, bool wavecurrent, const T* __restrict__ evu, const T* __restrict__ evv, const T* __restrict__ sigma)
 {
 	T dt = T(1.0e30); // "infinite" time step for dry cells (fits in float)
 
@@ -367,7 +428,7 @@ template <class T> __host__ __device__ __forceinline__ T CalcWavedtCell(int i, i
 		T U = wavecurrent ? sqrt(evu[i] * evu[i] + evv[i] * evv[i]) : T(0.0);
 		T delta = calcres(delta0, level);
 
-		dt = waveCFL * delta / (T(1.41421356) * (cg + U));
+		dt = waveCFL * cm * delta / (T(1.41421356) * (cg + U));
 	}
 	return dt;
 }
@@ -528,27 +589,29 @@ template <class T> __host__ __device__ __forceinline__ void WaveFluxYCell(int ix
 
 
 /**
- * @brief Tendency of one cell from the divergence of its four face fluxes: -(Fxr - Fxl + Fyt - Fyb) / delta.
+ * @brief Tendency of one cell from the divergence of its four face fluxes: -(Fxr - Fxl + fmt Fyt - fmb Fyb) / (cm delta)
+ * (cm = fmb = fmt = 1 on a cartesian grid, see WaveMetric).
  * Written as 0 - (...) so the result is bit-identical to the former "dN = 0; dN -= (...)".
  */
-template <class T> __host__ __device__ __forceinline__ T WaveGeoDiv(T Fxl, T Fxr, T Fyb, T Fyt, T delta)
+template <class T> __host__ __device__ __forceinline__ T WaveGeoDiv(T Fxl, T Fxr, T Fyb, T Fyt, T delta, WaveMetric<T> wm)
 {
-	return T(0.0) - (Fxr - Fxl + Fyt - Fyb) / delta;
+	return T(0.0) - (Fxr - Fxl + wm.fmt * Fyt - wm.fmb * Fyb) / (wm.cm * delta);
 }
 
 /**
  * @brief Set the tendency dN of spectral bin ispec to the divergence of its geographic fluxes (interior cell).
- * Same convention as updateEVCPU for the flow: dN = -(Fx[right] - Fx[i] + Fy[top] - Fy[i]) / delta.
+ * Same convention as updateEVCPU for the flow: dN = -(Fx[right] - Fx[i] + Fy[top] - Fy[i]) / (cm delta), except that the length
+ * of the bottom and top faces (fm) is applied here and not in Fy.
  * This is the first term written to dN at each stage (it replaces the former reset of dN to zero); the
  * spectral propagation then adds its terms.
  */
-template <class T> __host__ __device__ __forceinline__ void WaveGeoDivCell(int ix, int iy, int ib, int ispec, int woff, int halowidth, int blkmemwidth, int stride, T delta, const T* __restrict__ Fx, const T* __restrict__ Fy, T* __restrict__ dN)
+template <class T> __host__ __device__ __forceinline__ void WaveGeoDivCell(int ix, int iy, int ib, int ispec, int woff, int halowidth, int blkmemwidth, int stride, T delta, WaveMetric<T> wm, const T* __restrict__ Fx, const T* __restrict__ Fy, T* __restrict__ dN)
 {
 	int i = memloc(halowidth, blkmemwidth, ix, iy, ib);
 	int iright = memloc(halowidth, blkmemwidth, ix + 1, iy, ib);
 	int itop = memloc(halowidth, blkmemwidth, ix, iy + 1, ib);
 
-	dN[specloc(stride, ispec, i)] = WaveGeoDiv(Fx[i + woff], Fx[iright + woff], Fy[i + woff], Fy[itop + woff], delta);
+	dN[specloc(stride, ispec, i)] = WaveGeoDiv(Fx[i + woff], Fx[iright + woff], Fy[i + woff], Fy[itop + woff], delta, wm);
 }
 
 
@@ -589,13 +652,17 @@ template <class T> __host__ __device__ __forceinline__ T WaveClip(T c, T cmax)
 /**
  * @brief Propagation in spectral space (refraction and frequency shift) for one cell. Adds to the tendency dN.
  *
- * Velocities in spectral space (cartesian, relative frequency sigma, e.g. SWAN technical manual):
+ * Velocities in spectral space (relative frequency sigma, e.g. SWAN technical manual):
  *
  *   ctheta = sigma/sinh(2kh) (sin(theta) dh/dx - cos(theta) dh/dy)
  *          + cos(theta) (sin(theta) du/dx - cos(theta) du/dy) + sin(theta) (sin(theta) dv/dx - cos(theta) dv/dy)
+ *          - cg cos(theta) tan(latitude) / Radius
  *
  *   csigma = k sigma/sinh(2kh) (dh/dt + u dh/dx + v dh/dy)
  *          - cg k (cos^2(theta) du/dx + cos(theta) sin(theta) (du/dy + dv/dx) + sin^2(theta) dv/dy)
+ *
+ * The last term of ctheta is the turning of the waves relative to the local East along a great circle (spherical grid only,
+ * tanr = tan(latitude)/Radius is 0 on a cartesian grid).
  *
  * The fluxes are calculated at the faces between bins with an upwind scheme (second order MUSCL for wavesolver 2)
  * - theta is periodic
@@ -604,7 +671,7 @@ template <class T> __host__ __device__ __forceinline__ T WaveClip(T c, T cmax)
  *
  * @param dt Time step of the (stage of the) time integration, used by the Courant number clipping
  */
-template <class T> __host__ __device__ __forceinline__ void WaveSpecPropCell(int i, T dt, int nfreq, int ndir, int stride, int wavesolver, bool refraction, bool freqshift, bool dirsector, T wavetheta, T dtheta, T ctmax, T wavedepthmin, const T* __restrict__ costh, const T* __restrict__ sinth, const T* __restrict__ dsigma, const T* __restrict__ h, const T* __restrict__ u, const T* __restrict__ v, const T* __restrict__ dhdx, const T* __restrict__ dhdy, const T* __restrict__ dhdt, const T* __restrict__ dudx, const T* __restrict__ dudy, const T* __restrict__ dvdx, const T* __restrict__ dvdy, const T* __restrict__ k, const T* __restrict__ cg, const T* __restrict__ dsdd, const T* __restrict__ N, T* __restrict__ dN)
+template <class T> __host__ __device__ __forceinline__ void WaveSpecPropCell(int i, T dt, int nfreq, int ndir, int stride, int wavesolver, bool refraction, bool freqshift, bool dirsector, T wavetheta, T dtheta, T ctmax, T wavedepthmin, T tanr, const T* __restrict__ costh, const T* __restrict__ sinth, const T* __restrict__ dsigma, const T* __restrict__ h, const T* __restrict__ u, const T* __restrict__ v, const T* __restrict__ dhdx, const T* __restrict__ dhdy, const T* __restrict__ dhdt, const T* __restrict__ dudx, const T* __restrict__ dudy, const T* __restrict__ dvdx, const T* __restrict__ dvdy, const T* __restrict__ k, const T* __restrict__ cg, const T* __restrict__ dsdd, const T* __restrict__ N, T* __restrict__ dN)
 {
 	T hc = h[i];
 	if (hc <= wavedepthmin)
@@ -650,11 +717,12 @@ template <class T> __host__ __device__ __forceinline__ void WaveSpecPropCell(int
 				continue;
 			}
 			T sdh = dsdd[ik] / kf; // (dsigma/dh)/k = sigma/sinh(2kh)
+			T cgt = cg[ik] * tanr; // great circle turning (spherical grid)
 
 			int base = ifreq * nd;
 			// ctheta of the first bin (the value of bin b is carried over to the next face)
 			T c0 = costh[0], s0 = sinth[0];
-			T cth0 = sdh * (s0 * dhdxc - c0 * dhdyc) + c0 * (s0 * dudxc - c0 * dudyc) + s0 * (s0 * dvdxc - c0 * dvdyc);
+			T cth0 = sdh * (s0 * dhdxc - c0 * dhdyc) + c0 * (s0 * dudxc - c0 * dudyc) + s0 * (s0 * dvdxc - c0 * dvdyc) - c0 * cgt;
 			T ctha = cth0;
 			const bool sector = dirsector;
 			if (sector && cth0 < T(0.0))
@@ -674,7 +742,7 @@ template <class T> __host__ __device__ __forceinline__ void WaveSpecPropCell(int
 				if (ib != 0)
 				{
 					T cb = costh[ib], sb = sinth[ib];
-					cthb = sdh * (sb * dhdxc - cb * dhdyc) + cb * (sb * dudxc - cb * dudyc) + sb * (sb * dvdxc - cb * dvdyc);
+					cthb = sdh * (sb * dhdxc - cb * dhdyc) + cb * (sb * dudxc - cb * dudyc) + sb * (sb * dvdxc - cb * dvdyc) - cb * cgt;
 				}
 
 				T cf = WaveClip(T(0.5) * (ctha + cthb), cthmax);
@@ -981,8 +1049,10 @@ template <class T> __host__ __device__ __forceinline__ void WavebndFaceCell(int 
 /**
  * @brief Wave force on the flow in one cell (shared CPU/GPU): Fx = -(dSxx/dx + dSxy/dy), Fy = -(dSxy/dx + dSyy/dy) (N/m2).
  * Central differences, the halo of the radiation stresses must be filled. Dry cells: no force.
+ * On a spherical grid x gradients are divided by cm and the divergence of the tensor has the additional terms
+ * (tanr = tan(latitude)/Radius): Fx += 2 Sxy tanr, Fy += (Syy - Sxx) tanr.
  */
-template <class T> __host__ __device__ __forceinline__ void WaveForceCell(int ix, int iy, int ib, int halowidth, int blkmemwidth, T delta, T wavedepthmin, const T* __restrict__ h, const T* __restrict__ Sxx, const T* __restrict__ Sxy, const T* __restrict__ Syy, T* __restrict__ Fx, T* __restrict__ Fy)
+template <class T> __host__ __device__ __forceinline__ void WaveForceCell(int ix, int iy, int ib, int halowidth, int blkmemwidth, T delta, WaveMetric<T> wm, T wavedepthmin, const T* __restrict__ h, const T* __restrict__ Sxx, const T* __restrict__ Sxy, const T* __restrict__ Syy, T* __restrict__ Fx, T* __restrict__ Fy)
 {
 	int i = memloc(halowidth, blkmemwidth, ix, iy, ib);
 	if (h[i] <= wavedepthmin)
@@ -996,8 +1066,8 @@ template <class T> __host__ __device__ __forceinline__ void WaveForceCell(int ix
 	int ibo = memloc(halowidth, blkmemwidth, ix, iy - 1, ib);
 	int it = memloc(halowidth, blkmemwidth, ix, iy + 1, ib);
 	T inv2d = T(0.5) / delta;
-	Fx[i] = T(-1.0) * ((Sxx[ir] - Sxx[il]) + (Sxy[it] - Sxy[ibo])) * inv2d;
-	Fy[i] = T(-1.0) * ((Sxy[ir] - Sxy[il]) + (Syy[it] - Syy[ibo])) * inv2d;
+	Fx[i] = T(-1.0) * ((Sxx[ir] - Sxx[il]) / wm.cm + (Sxy[it] - Sxy[ibo])) * inv2d + T(2.0) * Sxy[i] * wm.tanr;
+	Fy[i] = T(-1.0) * ((Sxy[ir] - Sxy[il]) / wm.cm + (Syy[it] - Syy[ibo])) * inv2d + (Syy[i] - Sxx[i]) * wm.tanr;
 }
 
 

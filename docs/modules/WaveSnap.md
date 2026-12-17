@@ -38,6 +38,8 @@ Refraction narrows the directional spectrum towards the shore. When it gets narr
 
 The solver uses the adaptive mesh of the flow model. The CPU and GPU versions update the cells in the same order.
 
+On a spherical grid (`spherical = 1`, see [Wave models](Waves.md)) the rays are followed on cells with their real width at their latitude. cθ includes the turning along a great circle, −cg cos(θ) tan(φ)/R, and the term −cg sin(θ) tan(φ) E/R is added to the left side of the energy balance for the convergence of the meridians (φ is the latitude and R the radius of the Earth).
+
 ## Physics
 
 | Process | Formulation | Parameters |
@@ -69,3 +71,5 @@ With wind growth the wave period varies in space (outputs `Tp`, `Tm01`...). The 
 
 # Test
 `test = 24` (see `src/TestingWave.cu`): refraction and shoaling on a uniform and on a refined mesh, Neumann lateral boundaries, breaking, friction and infragravity energy against a 1D energy balance, wind growth against the growth curves, and a coupled run on a beach.
+
+`test = 25` includes this engine on a spherical grid (see the validation in [Spectral wave models](WaveSpectral.md)).

@@ -12,7 +12,7 @@
 //GNU General Public License for more details.                                  //
 //////////////////////////////////////////////////////////////////////////////////
 
-// Wave model tests (Testing.cu tests 20 to 24). Each test writes a small case (bathymetry netcdf file, wave and flow
+// Wave model tests (Testing.cu tests 20 to 25). Each test writes a small case (bathymetry netcdf file, wave and flow
 // boundary files and a parameter file), runs it through the same steps as the main program (Readparamfile, readforcing,
 // sanity checks, mesh, initial conditions, wave model initialisation, GPU setup and MainLoop) and compares the result
 // with analytical solutions. If a GPU is available the cases are also run on the GPU and compared with the CPU results.
@@ -50,7 +50,7 @@ namespace
 }
 
 /**
- * @brief Definition of a wave test case: regular grid of nx*ny cells of size dx (origin 0,0), bed level function,
+ * @brief Definition of a wave test case: regular grid of nx*ny cells of size dx (origin x0,y0), bed level function,
  * extra parameter lines and extra files (name, content).
  */
 struct WaveTestCase
@@ -59,6 +59,7 @@ struct WaveTestCase
 	int nx = 64;
 	int ny = 16;
 	double dx = 10.0;
+	double x0 = 0.0, y0 = 0.0;
 	std::function<double(double, double)> zb;
 	std::string params;
 	std::vector<std::pair<std::string, std::string>> files;
@@ -83,8 +84,8 @@ template <class T> void WaveTestRun(const WaveTestCase& tc, int gpu, WaveTestRes
 {
 	// Bathymetry (values at the cell centres)
 	std::vector<double> xx(tc.nx), yy(tc.ny), zz(size_t(tc.nx) * size_t(tc.ny));
-	for (int i = 0; i < tc.nx; i++) { xx[i] = tc.dx * (i + 0.5); }
-	for (int j = 0; j < tc.ny; j++) { yy[j] = tc.dx * (j + 0.5); }
+	for (int i = 0; i < tc.nx; i++) { xx[i] = tc.x0 + tc.dx * (i + 0.5); }
+	for (int j = 0; j < tc.ny; j++) { yy[j] = tc.y0 + tc.dx * (j + 0.5); }
 	for (int j = 0; j < tc.ny; j++)
 	{
 		for (int i = 0; i < tc.nx; i++)
@@ -919,6 +920,241 @@ bool WaveTestSnap(int gpu)
 			return TWcheck(osc < 0.1 && Hmax > 0.5 && Hmax < 1.7, "24g oblique wind: max Hs = " + TWfmt(Hmax, 2) + " m, max oscillation between cells " + TWfmt(osc, 3) + " m");
 		};
 		ok = WaveTestCPUGPU<float>(tc, gpu, check, { "Hs", "Tp" }, 0.01) && ok;
+	}
+	return ok;
+}
+
+
+//==============================================================================
+// Test 25: spherical (longitude, latitude) grids
+//==============================================================================
+
+namespace
+{
+	const double RW = 6371220.0; // default Radius of the model
+	const double degm = RW * 3.14159265358979 / 180.0; // length of 1 degree of latitude (m)
+
+	/**
+	 * @brief Follow a great circle backwards from the point (lon, lat) with the direction th (rad, anticlockwise from the local
+	 * East) to the meridian lon = 0. Returns false if it leaves the latitudes latmin to latmax before. Angles in radians.
+	 */
+	bool TWgreatcircle(double lon, double lat, double th, double latmin, double latmax, double& thb)
+	{
+		double P[3] = { cos(lat) * cos(lon), cos(lat) * sin(lon), sin(lat) };
+		double e[3] = { -sin(lon), cos(lon), 0.0 };
+		double n[3] = { -sin(lat) * cos(lon), -sin(lat) * sin(lon), cos(lat) };
+		double t[3], B[3], tb[3];
+		for (int c = 0; c < 3; c++) { t[c] = e[c] * cos(th) + n[c] * sin(th); }
+		double a = atan2(P[1], t[1]);
+		for (int s = 1; s <= 100; s++)
+		{
+			double lats = asin(P[2] * cos(a * s / 100.0) - t[2] * sin(a * s / 100.0));
+			if (lats < latmin || lats > latmax) { return false; }
+		}
+		for (int c = 0; c < 3; c++)
+		{
+			B[c] = P[c] * cos(a) - t[c] * sin(a);
+			tb[c] = P[c] * sin(a) + t[c] * cos(a);
+		}
+		double latb = asin(B[2]);
+		thb = atan2(-sin(latb) * tb[0] + cos(latb) * tb[2], tb[1]);
+		return B[0] > 0.0 && cos(thb) > 0.0;
+	}
+
+	/**
+	 * @brief Wave height and direction (nautical) from the directional distribution at the boundary (as WaveJonswapShape), with
+	 * the spectral density conserved along the rays. ray(th, thb) gives the direction thb at the boundary of the ray that arrives
+	 * with the direction th, or returns false if the ray does not come from the boundary. Angles in radians.
+	 */
+	void TWrayref(double Hs, double Dir, double Dspr, std::function<bool(double, double&)> ray, double& Href, double& Dirref)
+	{
+		const int n = 7200;
+		double thm = (270.0 - Dir) * pi / 180.0, dspr = Dspr * pi / 180.0, s2 = 2.0 * (2.0 / (dspr * dspr) - 1.0);
+		double sum0 = 0.0, sum = 0.0, Ex = 0.0, Ey = 0.0;
+		for (int d = 0; d < n; d++)
+		{
+			double th = -pi + 2.0 * pi * (d + 0.5) / n, thb;
+			sum0 += pow(fabs(cos(0.5 * (th - thm))), s2);
+			if (ray(th, thb))
+			{
+				double E = pow(fabs(cos(0.5 * (thb - thm))), s2);
+				sum += E; Ex += E * cos(th); Ey += E * sin(th);
+			}
+		}
+		Href = Hs * sqrt(sum / sum0);
+		Dirref = 270.0 - atan2(Ey, Ex) * 180.0 / pi;
+	}
+}
+
+/**
+ * @brief Test 25: wave models on a spherical (longitude, latitude) grid
+ *
+ * a) Swell across an ocean basin of constant depth (32 x 24 degrees): wave height and direction against great circle rays,
+ *    for the wavemodel 2, 1 and 4.
+ * b) Swell to the North, uniform along the parallels, on a mesh with 2 resolution levels: increase of the wave height with
+ *    the convergence of the meridians, for the same models.
+ * c) Refraction and shoaling on a planar slope at 60 degrees North, where the cells are twice as high as they are wide,
+ *    against linear theory (as tests 21a and 24a), for the same models.
+ * d) Wave groups, roller and flow on a beach at the equator: same results as on a cartesian grid.
+ * e) Wave set-up on a beach at 60 degrees North: momentum balance in the surf zone (as test 23).
+ */
+bool WaveTestSpherical(int gpu)
+{
+	bool ok = true;
+	const double T = 12.0;
+	const int models[3] = { 2, 1, 4 };
+
+	// a) great circle propagation
+	for (int m = 0; m < 3; m++)
+	{
+		WaveTestCase tc;
+		tc.name = "WaveTest25a" + std::to_string(models[m]);
+		tc.nx = 64; tc.ny = 48; tc.dx = 0.5; tc.y0 = 36.0;
+		tc.zb = [](double x, double y) { return -4000.0; };
+		const double Dir = 250.0, Dspr = 10.0;
+		tc.files = { { "WaveTest25_bnd.txt", TWbndline(1.0, T, Dir, Dspr) } };
+		tc.params = "spherical = 1\nflowmodel = false\nwavemodel = " + std::to_string(models[m]) + "\nnfreq = 1\nfmin = 0.0833333\nndir = 72\n"
+			"waveleft = WaveTest25_bnd.txt,2\nbreaking = 0\nwavefriction = 0\nwhitecapping = 0\nendtime = 400000\noutputtimestep = 400000\noutvars = Hs,Dir\n"
+			+ (models[m] == 2 ? "" : "dtcouple = 400000\n");
+		auto check = [&](WaveTestResult<float>& R) {
+			bool c = true;
+			for (double x : { 8.25, 16.25, 24.25 })
+			{
+				double y = 48.25, Ha, Da;
+				TWrayref(1.0, Dir, Dspr, [&](double th, double& thb) { return TWgreatcircle(x * pi / 180.0, y * pi / 180.0, th, tc.y0 * pi / 180.0, (tc.y0 + tc.ny * tc.dx) * pi / 180.0, thb); }, Ha, Da);
+				double Hs = WaveTestAt(R.XParam, R.XModel.blocks, R.XWave.bulk.Hs, x, y);
+				double D = WaveTestAt(R.XParam, R.XModel.blocks, R.XWave.bulk.Dir, x, y);
+				c = TWcheck(fabs(D - Da) < 2.0 && fabs(Hs / Ha - 1.0) < 0.05, tc.name.substr(8) + " (wavemodel " + std::to_string(models[m]) + ") lon = " + TWfmt(x, 2) + ", lat = " + TWfmt(y, 2) + ": direction " + TWfmt(D, 2) + " deg (great circle rays " + TWfmt(Da, 2) + "), Hs = " + TWfmt(Hs) + " m (" + TWfmt(Ha) + ")") && c;
+			}
+			return c;
+		};
+		ok = WaveTestCPUGPU<float>(tc, gpu, check, { "Hs", "Dir" }, 0.02) && ok;
+	}
+
+	// b) convergence of the meridians (the depth has no effect on the waves, it is only used for the refinement)
+	for (int m = 0; m < 3; m++)
+	{
+		WaveTestCase tc;
+		tc.name = "WaveTest25b" + std::to_string(models[m]);
+		tc.nx = 32; tc.ny = 64; tc.dx = 0.5; tc.y0 = 20.0;
+		tc.zb = [](double x, double y) { return y < 36.0 ? -5000.0 : -4000.0; };
+		const double Dspr = 10.0;
+		tc.files = { { "WaveTest25_bnd.txt", TWbndline(1.0, T, 180.0, Dspr) } };
+		tc.params = "spherical = 1\nflowmodel = false\nwavemodel = " + std::to_string(models[m]) + "\nnfreq = 1\nfmin = 0.0833333\nndir = 72\n"
+			"wavebot = WaveTest25_bnd.txt,2\nwaveaoibnd = 1\nbreaking = 0\nwavefriction = 0\nwhitecapping = 0\nendtime = 500000\noutputtimestep = 500000\noutvars = Hs,Dir\n"
+			"initlevel = 0\nminlevel = 0\nmaxlevel = 1\nAdaptation = Inrange,-4500.0,0.0,zb\n"
+			+ (models[m] == 2 ? "" : "dtcouple = 500000\n");
+		auto check = [&](WaveTestResult<float>& R) {
+			bool c = true;
+			for (double y : { 28.25, 40.25, 50.25 })
+			{
+				double Ha, Da;
+				// along a great circle cos(lat) cos(theta) is constant (Clairaut)
+				TWrayref(1.0, 180.0, Dspr, [&](double th, double& thb) {
+					thb = acos(cos(th) * cos(y * pi / 180.0) / cos(tc.y0 * pi / 180.0));
+					return th > 0.0; }, Ha, Da);
+				double Hs = WaveTestAt(R.XParam, R.XModel.blocks, R.XWave.bulk.Hs, 8.1, y);
+				double dH = fabs(WaveTestAt(R.XParam, R.XModel.blocks, R.XWave.bulk.Hs, 2.1, y) - Hs);
+				double D = WaveTestAt(R.XParam, R.XModel.blocks, R.XWave.bulk.Dir, 8.1, y);
+				c = TWcheck(fabs(D - Da) < 0.5 && fabs(Hs / Ha - 1.0) < 0.02 && dH < 0.01, tc.name.substr(8) + " (wavemodel " + std::to_string(models[m]) + ") lat = " + TWfmt(y, 2) + ": Hs = " + TWfmt(Hs) + " m (great circle rays " + TWfmt(Ha) + "), direction " + TWfmt(D, 2) + " deg, variation along the parallel " + TWfmt(dH, 5) + " m") && c;
+			}
+			return c;
+		};
+		ok = WaveTestCPUGPU<float>(tc, gpu, check, { "Hs", "Dir" }, 0.02) && ok;
+	}
+
+	// c) refraction and shoaling at 60 degrees North
+	for (int m = 0; m < 3; m++)
+	{
+		WaveTestCase tc;
+		tc.name = "WaveTest25c" + std::to_string(models[m]);
+		const double Ts = 8.0, sig = 2.0 * pi / Ts, th0 = 30.0, lat0 = 60.0;
+		tc.nx = 64; tc.ny = 64; tc.dx = 40.0 / degm; tc.y0 = lat0;
+		const double xm = degm * cos((lat0 + 0.5 * tc.ny * tc.dx) * pi / 180.0); // length of 1 degree of longitude (m)
+		const double L = tc.nx * tc.dx * xm;
+		auto hfun = [L](double x) { return 20.0 - 17.0 * x / L; };
+		tc.zb = [hfun, xm](double lon, double lat) { return -hfun(lon * xm); };
+		tc.files = { { "WaveTest25_bnd.txt", TWbndline(1.0, Ts, 270.0 - th0, 10.0) } };
+		tc.params = "spherical = 1\nflowmodel = false\nwavemodel = " + std::to_string(models[m]) + "\nnfreq = 1\nfmin = 0.125\nndir = 72\n"
+			"waveleft = WaveTest25_bnd.txt,2\nbreaking = 0\nwavefriction = 0\nwhitecapping = 0\nendtime = 600\noutputtimestep = 600\noutvars = Hs,Dir\n";
+		auto check = [&](WaveTestResult<float>& R) {
+			bool c = true;
+			double c0 = sig / TWdisp(sig, hfun(0.0)), cg0 = TWcg(sig, hfun(0.0));
+			for (double x : { 110.0, 510.0, 910.0, 1250.0 })
+			{
+				double h = hfun(x), cc = sig / TWdisp(sig, h);
+				double th = asin(sin(th0 * pi / 180.0) * cc / c0);
+				double Ha = sqrt(cg0 * cos(th0 * pi / 180.0) / (TWcg(sig, h) * cos(th)));
+				double Hs = WaveTestAt(R.XParam, R.XModel.blocks, R.XWave.bulk.Hs, x / xm, tc.y0 + 2200.0 / degm);
+				double thm = 270.0 - WaveTestAt(R.XParam, R.XModel.blocks, R.XWave.bulk.Dir, x / xm, tc.y0 + 2200.0 / degm);
+				c = TWcheck(fabs(thm - th * 180.0 / pi) < 3.0 && fabs(Hs / Ha - 1.0) < 0.04, tc.name.substr(8) + " (wavemodel " + std::to_string(models[m]) + ") x = " + TWfmt(x, 0) + " m: direction " + TWfmt(thm, 2) + " deg (Snell " + TWfmt(th * 180.0 / pi, 2) + "), Hs = " + TWfmt(Hs) + " m (theory " + TWfmt(Ha) + ")") && c;
+			}
+			return c;
+		};
+		ok = WaveTestCPUGPU<float>(tc, gpu, check, { "Hs" }, 0.02) && ok;
+	}
+
+	// d) wave groups and roller at the equator
+	for (int dev = -1; dev <= gpu; dev += std::max(gpu + 1, 1))
+	{
+		WaveTestResult<float> R[2];
+		for (int sph = 0; sph < 2; sph++)
+		{
+			WaveTestCase tc;
+			tc.name = sph == 0 ? "WaveTest25dc" : "WaveTest25ds";
+			const double dxm = 5.0, scale = sph == 0 ? 1.0 : degm;
+			tc.nx = 128; tc.ny = 16; tc.dx = dxm / scale; tc.y0 = -0.5 * tc.ny * tc.dx;
+			tc.zb = [scale](double x, double y) { return x * scale < 200.0 ? -10.0 : -10.0 + (x * scale - 200.0) / 40.0; };
+			tc.files = { { "WaveTest25_bnd.txt", TWbndline(1.0, 10.0, 260.0, 10.0) }, { "WaveTest25_zs.txt", "0.0 0.0\n100000.0 0.0\n" } };
+			tc.params = "spherical = " + std::to_string(sph) + "\nwavemodel = 3\nndir = 36\nwaveleft = WaveTest25_bnd.txt,3\nleft = WaveTest25_zs.txt,3\nwaveaoibnd = 1\n"
+				"wavegrouptrec = 600\ncf = 0.003\nendtime = 150\noutputtimestep = 150\noutvars = zs,h,u,Hs,Qb,Er\n";
+			WaveTestRun(tc, dev, R[sph]);
+		}
+		const Param& P = R[0].XParam;
+		const BlockP<float>& B = R[0].XModel.blocks;
+		std::vector<float> zero(size_t(P.nblkmem) * size_t(P.blksize), 0.0f);
+		double dHs = WaveTestMaxDiff(P, B, R[0].XWave.bulk.Hs, R[1].XWave.bulk.Hs), Hmax = WaveTestMaxDiff(P, B, R[0].XWave.bulk.Hs, zero.data());
+		double dEr = WaveTestMaxDiff(P, B, R[0].XWave.roller.Er, R[1].XWave.roller.Er), Ermax = WaveTestMaxDiff(P, B, R[0].XWave.roller.Er, zero.data());
+		double dzs = WaveTestMaxDiff(P, B, R[0].XModel.evolv.zs, R[1].XModel.evolv.zs);
+		ok = TWcheck(dHs < 0.02 * Hmax && dEr < 0.05 * Ermax && dzs < 0.01 && Ermax > 1.0, std::string("25d wave groups at the equator (") + (dev < 0 ? "CPU" : "GPU") + "), spherical and cartesian grids: max |dHs| = " + TWfmt(dHs, 5) + " m (max Hs " + TWfmt(Hmax, 2) + "), max |dEr| = " + TWfmt(dEr, 3) + " J/m2 (max Er " + TWfmt(Ermax, 1) + "), max |dzs| = " + TWfmt(dzs, 5) + " m") && ok;
+	}
+
+	// e) wave set-up at 60 degrees North
+	{
+		WaveTestCase tc;
+		tc.name = "WaveTest25e";
+		tc.nx = 64; tc.ny = 16; tc.dx = 20.0 / degm; tc.y0 = 60.0;
+		const double xm = degm * cos((tc.y0 + 0.5 * tc.ny * tc.dx) * pi / 180.0), dxm = tc.dx * xm, L = tc.nx * dxm;
+		tc.zb = [L, xm](double lon, double lat) { return -6.0 + 7.0 * lon * xm / L; };
+		tc.files = { { "WaveTest25_bnd.txt", TWbndline(1.5, 8.0, 270.0, 10.0) } };
+		tc.params = "spherical = 1\nwavemodel = 1\ndtcouple = 30\nnfreq = 1\nfmin = 0.125\nndir = 36\nwaveleft = WaveTest25_bnd.txt,2\nwaveaoibnd = 1\n"
+			"whitecapping = 0\ncf = 0.005\nwavebndtaper = 300\nendtime = 3600\noutputtimestep = 1200\nsmallnc = 0\noutvars = zs,zsmean,h,Hs,Fwx\n";
+		auto check = [&](WaveTestResult<float>& R) {
+			const Param& P = R.XParam;
+			const BlockP<float>& B = R.XModel.blocks;
+			std::vector<float> zsmv = WaveTestReadOutput(P, B, "zsmean", tc.nx, tc.ny);
+			double y0 = tc.y0 + 8.5 * tc.dx, sumF = 0.0, sum = 0.0;
+			int n = 0;
+			for (int i = 1; i < tc.nx - 1; i++)
+			{
+				double x = tc.dx * (i + 0.5);
+				double h = WaveTestAt(P, B, R.XModel.evolv.h, x, y0);
+				double hl = WaveTestAt(P, B, R.XModel.evolv.h, x - tc.dx, y0), hr = WaveTestAt(P, B, R.XModel.evolv.h, x + tc.dx, y0);
+				double F = WaveTestAt(P, B, R.XWave.force.Fx, x, y0);
+				if (h > 0.05 && hl > 0.05 && hr > 0.05 && fabs(F) > 0.5)
+				{
+					double dz = (WaveTestAt(P, B, zsmv.data(), x + tc.dx, y0) - WaveTestAt(P, B, zsmv.data(), x - tc.dx, y0)) / (2.0 * dxm);
+					sum += fabs(P.rho * P.g * h * dz - F);
+					sumF += fabs(F);
+					n++;
+				}
+			}
+			double err = (n > 0) ? sum / sumF : 1.0e9;
+			return TWcheck(n > 3 && err < 0.1, "25e momentum balance in the surf zone at 60 degrees North, rho g h dzs/dx = Fwx: relative difference " + TWfmt(100.0 * err, 1) + " % over " + std::to_string(n) + " cells");
+		};
+		// The tolerance is larger than in test 23 because the flow solver is not identical on the CPU and the GPU on a spherical
+		// grid: Coriolis term on the CPU only (see updateEVGPU) and rounding errors of calcCM in single precision
+		ok = WaveTestCPUGPU<float>(tc, gpu, check, { "zs" }, 0.01) && ok;
 	}
 	return ok;
 }
