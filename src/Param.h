@@ -109,6 +109,9 @@ public:
 
 	double zsoffset = nan(""); //Add a water level offset in m to initial conditions and boundaries (0.0 by default)
 
+	bool depuddle = false; //Remove disconnected initial wet depressions (puddles) on cold/warm start by retaining only wet cells connected to open boundaries or depuddleseed locations
+	std::vector<Vertex> depuddleseeds; //Optional explicit (x, y) seed locations for cold-start depuddling (can be specified multiple times)
+
 	std::string hotstartfile;
 	/*Allow to hotstart (or restart) the computation providing a netcdf file containing at least zb, h or zs, u and v
 	Default: None

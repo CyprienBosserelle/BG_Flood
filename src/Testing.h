@@ -47,6 +47,7 @@ template <class T> bool TestFlexibleOutputTimes(int gpu, T ref, int scenario);
 
 bool TestCulvertInletControl(int gpu);
 bool TestCulvertOutletControl(int gpu);
+template <class T> bool TestDepuddling(int gpu);
 
 
 

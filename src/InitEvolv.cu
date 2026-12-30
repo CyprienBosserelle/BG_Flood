@@ -32,8 +32,9 @@
  * @param XForcing Forcing/boundary conditions
  * @param XEv Evolving variables (output)
  * @param zb Bathymetry array (input/output)
+ * @return 1 if hotstart succeeded, 0 if cold/warm start was used
  */
-template <class T> void initevolv(Param XParam, BlockP<T> XBlock,Forcing<float> XForcing, EvolvingP<T> &XEv,T* &zb)
+template <class T> int initevolv(Param XParam, BlockP<T> XBlock,Forcing<float> XForcing, EvolvingP<T> &XEv,T* &zb)
 {
 	//move this to a subroutine
 	int hotstartsucess = 0;
@@ -110,9 +111,10 @@ template <class T> void initevolv(Param XParam, BlockP<T> XBlock,Forcing<float> 
 		}// end else
 		
 	}
+	return hotstartsucess;
 }
-template void initevolv<float>(Param XParam, BlockP<float> XBlock, Forcing<float> XForcing, EvolvingP<float> &XEv, float* &zb);
-template void initevolv<double>(Param XParam, BlockP< double > XBlock, Forcing<float> XForcing, EvolvingP< double > &XEv, double* &zb);
+template int initevolv<float>(Param XParam, BlockP<float> XBlock, Forcing<float> XForcing, EvolvingP<float> &XEv, float* &zb);
+template int initevolv<double>(Param XParam, BlockP< double > XBlock, Forcing<float> XForcing, EvolvingP< double > &XEv, double* &zb);
 
 
 /**
@@ -833,6 +835,411 @@ int readhotstartfile(Param XParam, BlockP<T> XBlock, EvolvingP<T>& XEv, T*& zb)
 }
 template int readhotstartfile<float>(Param XParam, BlockP<float> XBlock, EvolvingP<float>& XEv, float*& zb);
 template int readhotstartfile<double>(Param XParam, BlockP<double> XBlock, EvolvingP<double>& XEv, double*& zb);
+
+namespace {
+
+template <class T>
+void tryEnqueueWetCell(
+	const Param& XParam,
+	const std::vector<int>& blkToIdx,
+	const T* zb,
+	const EvolvingP<T>& XEv,
+	std::vector<unsigned char>& visited,
+	std::vector<size_t>& queue,
+	int nb,
+	int ni,
+	int nj)
+{
+	int W = XParam.blkwidth;
+	if (nb < 0 || nb >= XParam.nblkmem || ni < 0 || ni >= W || nj < 0 || nj >= W)
+	{
+		return;
+	}
+	int nibl = blkToIdx[nb];
+	if (nibl < 0)
+	{
+		return;
+	}
+	size_t cellsPerBlk = static_cast<size_t>(W) * static_cast<size_t>(W);
+	size_t ncid = static_cast<size_t>(nibl) * cellsPerBlk + static_cast<size_t>(nj) * static_cast<size_t>(W) + static_cast<size_t>(ni);
+	if (visited[ncid])
+	{
+		return;
+	}
+	int nloc = memloc(XParam, ni, nj, nb);
+	if (zb[nloc] < T(XParam.mask) && XEv.h[nloc] > T(XParam.eps))
+	{
+		visited[ncid] = 1;
+		queue.push_back(ncid);
+	}
+}
+
+template <class T>
+void enqueueFaceNeighbors(
+	const Param& XParam,
+	const BlockP<T>& XBlock,
+	const std::vector<int>& blkToIdx,
+	const T* zb,
+	const EvolvingP<T>& XEv,
+	std::vector<unsigned char>& visited,
+	std::vector<size_t>& queue,
+	int ib,
+	int nbLo,
+	int nbHi,
+	const int* oppLo,
+	int t,
+	int targetFixed,
+	bool stepAlongX)
+{
+	if (nbLo < 0 || nbLo >= XParam.nblkmem)
+	{
+		return;
+	}
+	int W = XParam.blkwidth;
+	int H = W / 2;
+
+	auto enqueueAt = [&](int nb, int nt) {
+		if (stepAlongX)
+		{
+			tryEnqueueWetCell(XParam, blkToIdx, zb, XEv, visited, queue, nb, targetFixed, nt);
+		}
+		else
+		{
+			tryEnqueueWetCell(XParam, blkToIdx, zb, XEv, visited, queue, nb, nt, targetFixed);
+		}
+	};
+
+	if (nbLo == ib)
+	{
+		// Lower half is a domain/AOI boundary; upper half may still border a finer block
+		if (t >= H && nbHi != ib)
+		{
+			int nt0 = (t - H) * 2;
+			enqueueAt(nbHi, nt0);
+			enqueueAt(nbHi, nt0 + 1);
+		}
+	}
+	else if (XBlock.level[nbLo] == XBlock.level[ib])
+	{
+		enqueueAt(nbLo, t);
+	}
+	else if (XBlock.level[nbLo] > XBlock.level[ib])
+	{
+		if (t < H)
+		{
+			int nt0 = t * 2;
+			enqueueAt(nbLo, nt0);
+			enqueueAt(nbLo, nt0 + 1);
+		}
+		else if (nbHi != ib)
+		{
+			int nt0 = (t - H) * 2;
+			enqueueAt(nbHi, nt0);
+			enqueueAt(nbHi, nt0 + 1);
+		}
+	}
+	else
+	{
+		// Neighbor block is one level coarser: map fine tangential cell onto shared coarse face
+		int nt = (oppLo[nbLo] == ib) ? (t / 2) : (H + t / 2);
+		enqueueAt(nbLo, nt);
+	}
+}
+
+template <class T>
+size_t seedBoundarySide(
+	const Param& XParam,
+	const BlockP<T>& XBlock,
+	const std::vector<int>& blkToIdx,
+	const T* zb,
+	const EvolvingP<T>& XEv,
+	std::vector<unsigned char>& visited,
+	std::vector<size_t>& queue,
+	const bndsegmentside& side,
+	const int* bndLo,
+	const int* bndHi,
+	int fixedCoord,
+	bool isXFace)
+{
+	int W = XParam.blkwidth;
+	int H = W / 2;
+	size_t facesChecked = 0;
+
+	for (int k = 0; k < side.nblk; k++)
+	{
+		int ib = side.blk[k];
+		if (ib < 0 || ib >= XParam.nblkmem || blkToIdx[ib] < 0)
+		{
+			continue;
+		}
+		if (bndLo[ib] == ib)
+		{
+			for (int t = 0; t < H; t++)
+			{
+				facesChecked++;
+				if (isXFace)
+				{
+					tryEnqueueWetCell(XParam, blkToIdx, zb, XEv, visited, queue, ib, fixedCoord, t);
+				}
+				else
+				{
+					tryEnqueueWetCell(XParam, blkToIdx, zb, XEv, visited, queue, ib, t, fixedCoord);
+				}
+			}
+		}
+		if (bndHi[ib] == ib)
+		{
+			for (int t = H; t < W; t++)
+			{
+				facesChecked++;
+				if (isXFace)
+				{
+					tryEnqueueWetCell(XParam, blkToIdx, zb, XEv, visited, queue, ib, fixedCoord, t);
+				}
+				else
+				{
+					tryEnqueueWetCell(XParam, blkToIdx, zb, XEv, visited, queue, ib, t, fixedCoord);
+				}
+			}
+		}
+	}
+	return facesChecked;
+}
+
+} // namespace
+
+/**
+ * @brief Remove disconnected initial wet depressions (puddles) on cold/warm start.
+ *
+ * Performs a 4-connected breadth-first flood fill across BG_Flood's multi-resolution
+ * Block Uniform Quadtree (BUQ) mesh starting from explicit depuddleseed coordinates
+ * (if provided) or wet cells on open/forced water-level boundary segments.
+ * Wet cells not hydrologically connected to any seed are reset to dry (h = 0, zs = zb, u = v = 0).
+ *
+ * @tparam T Data type (float or double)
+ * @param XParam Simulation parameters
+ * @param XForcing Forcing and boundary segment definitions (after Initbndblks)
+ * @param XBlock BUQ block topology and metadata
+ * @param zb Bed elevation array
+ * @param XEv Evolving state arrays (updated in place)
+ */
+template <class T>
+void depuddleColdStart(Param XParam, Forcing<float> XForcing, BlockP<T> XBlock, T* zb, EvolvingP<T>& XEv)
+{
+	int W = XParam.blkwidth;
+	if (XParam.nblk <= 0 || XParam.nblkmem <= 0 || W <= 0)
+	{
+		return;
+	}
+
+	size_t cellsPerBlk = static_cast<size_t>(W) * static_cast<size_t>(W);
+	size_t totalCells = static_cast<size_t>(XParam.nblk) * cellsPerBlk;
+
+	std::vector<int> blkToIdx(static_cast<size_t>(XParam.nblkmem), -1);
+	for (int ibl = 0; ibl < XParam.nblk; ibl++)
+	{
+		int ib = XBlock.active[ibl];
+		if (ib >= 0 && ib < XParam.nblkmem)
+		{
+			blkToIdx[ib] = ibl;
+		}
+	}
+
+	std::vector<unsigned char> visited(totalCells, 0);
+	std::vector<size_t> queue;
+
+	if (!XParam.depuddleseeds.empty())
+	{
+		for (size_t s = 0; s < XParam.depuddleseeds.size(); s++)
+		{
+			double sx = XParam.depuddleseeds[s].x;
+			double sy = XParam.depuddleseeds[s].y;
+			bool foundBlock = false;
+			for (int ibl = 0; ibl < XParam.nblk; ibl++)
+			{
+				int ib = XBlock.active[ibl];
+				double levdx = calcres(XParam.dx, XBlock.level[ib]);
+				double blkxmin = XParam.xo + static_cast<double>(XBlock.xo[ib]) - 0.5 * levdx;
+				double blkymin = XParam.yo + static_cast<double>(XBlock.yo[ib]) - 0.5 * levdx;
+				double blkxmax = blkxmin + static_cast<double>(W) * levdx;
+				double blkymax = blkymin + static_cast<double>(W) * levdx;
+
+				if (sx >= blkxmin && sx <= blkxmax && sy >= blkymin && sy <= blkymax)
+				{
+					foundBlock = true;
+					int ci = utils::min(utils::max(static_cast<int>(std::floor((sx - blkxmin) / levdx)), 0), W - 1);
+					int cj = utils::min(utils::max(static_cast<int>(std::floor((sy - blkymin) / levdx)), 0), W - 1);
+					int n = memloc(XParam, ci, cj, ib);
+					if (zb[n] < T(XParam.mask) && XEv.h[n] > T(XParam.eps))
+					{
+						tryEnqueueWetCell(XParam, blkToIdx, zb, XEv, visited, queue, ib, ci, cj);
+					}
+					else
+					{
+						log("\tWARNING: depuddleseed (" + std::to_string(sx) + ", " + std::to_string(sy) + ") lies on a dry or masked cell.");
+					}
+					break;
+				}
+			}
+			if (!foundBlock)
+			{
+				log("\tWARNING: depuddleseed (" + std::to_string(sx) + ", " + std::to_string(sy) + ") lies outside the active model domain.");
+			}
+		}
+
+		if (queue.empty())
+		{
+			log("\tWARNING: depuddle skipped because none of the specified depuddleseed locations are wet.");
+			return;
+		}
+	}
+	else
+	{
+		bool hasWaterLevelBnd = false;
+		bool hasOpenBnd = false;
+		for (size_t s = 0; s < XForcing.bndseg.size(); s++)
+		{
+			if (XForcing.bndseg[s].on || XForcing.bndseg[s].type >= 2)
+			{
+				hasWaterLevelBnd = true;
+			}
+			if (XForcing.bndseg[s].type != 0)
+			{
+				hasOpenBnd = true;
+			}
+		}
+
+		if (!hasWaterLevelBnd && !hasOpenBnd)
+		{
+			log("\tWARNING: depuddle is enabled, but no depuddleseed or open boundary was found; skipping depuddling.");
+			return;
+		}
+
+		size_t bndFacesChecked = 0;
+		for (size_t s = 0; s < XForcing.bndseg.size(); s++)
+		{
+			const bndsegment& seg = XForcing.bndseg[s];
+			bool useSeg = hasWaterLevelBnd ? (seg.on || seg.type >= 2) : (seg.type != 0);
+			if (!useSeg)
+			{
+				continue;
+			}
+
+			bool onlyLeft = (case_insensitive_compare(seg.polyfile, std::string("left")) == 0);
+			bool onlyRight = (case_insensitive_compare(seg.polyfile, std::string("right")) == 0);
+			bool onlyBot = (case_insensitive_compare(seg.polyfile, std::string("bot")) == 0);
+			bool onlyTop = (case_insensitive_compare(seg.polyfile, std::string("top")) == 0);
+			bool allSides = !(onlyLeft || onlyRight || onlyBot || onlyTop);
+
+			if (allSides || onlyLeft)
+			{
+				bndFacesChecked += seedBoundarySide(XParam, XBlock, blkToIdx, zb, XEv, visited, queue, seg.left, XBlock.LeftBot, XBlock.LeftTop, 0, true);
+			}
+			if (allSides || onlyRight)
+			{
+				bndFacesChecked += seedBoundarySide(XParam, XBlock, blkToIdx, zb, XEv, visited, queue, seg.right, XBlock.RightBot, XBlock.RightTop, W - 1, true);
+			}
+			if (allSides || onlyBot)
+			{
+				bndFacesChecked += seedBoundarySide(XParam, XBlock, blkToIdx, zb, XEv, visited, queue, seg.bot, XBlock.BotLeft, XBlock.BotRight, 0, false);
+			}
+			if (allSides || onlyTop)
+			{
+				bndFacesChecked += seedBoundarySide(XParam, XBlock, blkToIdx, zb, XEv, visited, queue, seg.top, XBlock.TopLeft, XBlock.TopRight, W - 1, false);
+			}
+		}
+
+		if (bndFacesChecked == 0)
+		{
+			log("\tWARNING: depuddle is enabled, but selected open boundary segments contain no active boundary faces; skipping depuddling.");
+			return;
+		}
+	}
+
+	size_t seedCount = queue.size();
+	for (size_t head = 0; head < queue.size(); head++)
+	{
+		size_t cid = queue[head];
+		int ibl = static_cast<int>(cid / cellsPerBlk);
+		size_t rem = cid % cellsPerBlk;
+		int j = static_cast<int>(rem / static_cast<size_t>(W));
+		int i = static_cast<int>(rem % static_cast<size_t>(W));
+		int ib = XBlock.active[ibl];
+
+		if (i > 0)
+		{
+			tryEnqueueWetCell(XParam, blkToIdx, zb, XEv, visited, queue, ib, i - 1, j);
+		}
+		else
+		{
+			enqueueFaceNeighbors(XParam, XBlock, blkToIdx, zb, XEv, visited, queue, ib, XBlock.LeftBot[ib], XBlock.LeftTop[ib], XBlock.RightBot, j, W - 1, true);
+		}
+
+		if (i + 1 < W)
+		{
+			tryEnqueueWetCell(XParam, blkToIdx, zb, XEv, visited, queue, ib, i + 1, j);
+		}
+		else
+		{
+			enqueueFaceNeighbors(XParam, XBlock, blkToIdx, zb, XEv, visited, queue, ib, XBlock.RightBot[ib], XBlock.RightTop[ib], XBlock.LeftBot, j, 0, true);
+		}
+
+		if (j > 0)
+		{
+			tryEnqueueWetCell(XParam, blkToIdx, zb, XEv, visited, queue, ib, i, j - 1);
+		}
+		else
+		{
+			enqueueFaceNeighbors(XParam, XBlock, blkToIdx, zb, XEv, visited, queue, ib, XBlock.BotLeft[ib], XBlock.BotRight[ib], XBlock.TopLeft, i, W - 1, false);
+		}
+
+		if (j + 1 < W)
+		{
+			tryEnqueueWetCell(XParam, blkToIdx, zb, XEv, visited, queue, ib, i, j + 1);
+		}
+		else
+		{
+			enqueueFaceNeighbors(XParam, XBlock, blkToIdx, zb, XEv, visited, queue, ib, XBlock.TopLeft[ib], XBlock.TopRight[ib], XBlock.BotLeft, i, 0, false);
+		}
+	}
+
+	size_t retainedWet = 0;
+	size_t depuddledWet = 0;
+	for (int ibl = 0; ibl < XParam.nblk; ibl++)
+	{
+		int ib = XBlock.active[ibl];
+		size_t blkOffset = static_cast<size_t>(ibl) * cellsPerBlk;
+		for (int j = 0; j < W; j++)
+		{
+			for (int i = 0; i < W; i++)
+			{
+				int n = memloc(XParam, i, j, ib);
+				size_t cid = blkOffset + static_cast<size_t>(j) * static_cast<size_t>(W) + static_cast<size_t>(i);
+				if (visited[cid])
+				{
+					retainedWet++;
+				}
+				else if (XEv.h[n] > T(0.0))
+				{
+					if (XEv.h[n] > T(XParam.eps))
+					{
+						depuddledWet++;
+					}
+					XEv.h[n] = T(0.0);
+					XEv.zs[n] = zb[n];
+					XEv.u[n] = T(0.0);
+					XEv.v[n] = T(0.0);
+				}
+			}
+		}
+	}
+
+	log("\tCold-start depuddling: " + std::to_string(seedCount) + " seed cell(s), "
+		+ std::to_string(retainedWet) + " connected wet cell(s) retained, "
+		+ std::to_string(depuddledWet) + " disconnected wet cell(s) dried.");
+}
+template void depuddleColdStart<float>(Param XParam, Forcing<float> XForcing, BlockP<float> XBlock, float* zb, EvolvingP<float>& XEv);
+template void depuddleColdStart<double>(Param XParam, Forcing<float> XForcing, BlockP<double> XBlock, double* zb, EvolvingP<double>& XEv);
 //template int readhotstartfile<float>(Param XParam, int * leftblk, int *rightblk, int * topblk, int* botblk, double * blockxo, double * blockyo, float * &zs, float * &zb, float * &hh, float *&uu, float * &vv);
 
 //template int readhotstartfile<double>(Param XParam, int * leftblk, int *rightblk, int * topblk, int* botblk, double * blockxo, double * blockyo, double * &zs, double * &zb, double * &hh, double *&uu, double * &vv);

@@ -216,6 +216,13 @@ void SaveParamtolog(Param XParam)// need to bring in Xforcing info too!
 	std::string topbndfile;
 	std::string botbndfile;
 	*/
+	//cold start depuddling
+	write_text_to_log_file("depuddle = " + std::to_string(XParam.depuddle ? 1 : 0) + ";");
+	for (size_t s = 0; s < XParam.depuddleseeds.size(); s++)
+	{
+		write_text_to_log_file("depuddleseed = " + std::to_string(XParam.depuddleseeds[s].x) + ", " + std::to_string(XParam.depuddleseeds[s].y) + ";");
+	}
+
 	//hot start
 	if (!XParam.hotstartfile.empty())
 	{

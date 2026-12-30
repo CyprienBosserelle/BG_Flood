@@ -26,6 +26,7 @@
  * Test 14 Test AOI bnds aswall to start with
  * Test 15 Flexible times reading
  * Test 16 Test Culverts
+ * Test 17 Cold-start depuddling on uniform and adaptive BUQ meshes
 
  * Test 99 Run all the test with test number < 99.
 
@@ -380,6 +381,20 @@ template <class T> bool Testing(Param XParam, Forcing<float> XForcing, Model<T> 
 		log("\t\tCulvert test : " + result);
 
 
+	}
+
+	if (mytest == 17)
+	{
+		log("\t### Cold-start depuddling test ###");
+		bool depuddleFloat = TestDepuddling<float>(XParam.GPUDEVICE);
+		result = depuddleFloat ? "successful" : "failed";
+		log("\t\tCold-start depuddling test (float): " + result);
+
+		bool depuddleDouble = TestDepuddling<double>(XParam.GPUDEVICE);
+		result = depuddleDouble ? "successful" : "failed";
+		log("\t\tCold-start depuddling test (double): " + result);
+
+		isfailed = (!depuddleFloat || !depuddleDouble || isfailed) ? true : false;
 	}
 
 	if (mytest == 993)
@@ -6626,4 +6641,531 @@ template <class T> void diffArray(Param XParam, BlockP<T> XBlock, std::string va
 
 }
 
+/**
+ * @brief Test built-in cold-start depuddling on uniform and multi-resolution adaptive BUQ meshes.
+ *
+ * Verifies:
+ *  1. Backward compatibility when depuddle = false (default).
+ *  2. Auto-seeded depuddling from open boundaries (including corner-block wall isolation,
+ *     initial infiltration loss preservation, and lake-at-rest stability through MainLoop).
+ *  3. Hydrological connectivity preservation through a breached barrier with a second isolated basin.
+ *  4. Explicit depuddleseed coordinates with wall boundaries, zsoffset, and graceful handling of
+ *     out-of-domain, dry, or missing seeds.
+ *  5. Multi-resolution adaptive BUQ mesh (level 0 <-> level 1 transitions across Left/Right/Top/Bot faces).
+ *  6. Parameter parser handling for depuddle / depuddleseed aliases and malformed entries.
+ *
+ * @tparam T Data type (float or double)
+ * @param gpu GPU device index (-1 for CPU-only execution)
+ * @return true if all sub-tests pass
+ */
+template <class T> bool TestDepuddling(int gpu)
+{
+	log("#####");
+	bool allPass = true;
+	const double tol = 1e-4;
+
+	auto makeBathy = [](Forcing<float>& F, double xo, double yo, double xmax, double ymax, double dx) {
+		StaticForcingP<float> bathy;
+		bathy.xo = xo;
+		bathy.yo = yo;
+		bathy.xmax = xmax;
+		bathy.ymax = ymax;
+		bathy.dx = dx;
+		bathy.dy = dx;
+		bathy.nx = static_cast<int>(std::round((xmax - xo) / dx)) + 1;
+		bathy.ny = static_cast<int>(std::round((ymax - yo) / dx)) + 1;
+		AllocateCPU(bathy.nx, bathy.ny, bathy.val);
+		F.Bathy.push_back(bathy);
+	};
+
+	auto cellCoord = [](const Param& P, const BlockP<T>& B, int ib, int i, int j, double& x, double& y) {
+		double levdx = calcres(P.dx, B.level[ib]);
+		x = P.xo + static_cast<double>(B.xo[ib]) + static_cast<double>(i) * levdx;
+		y = P.yo + static_cast<double>(B.yo[ib]) + static_cast<double>(j) * levdx;
+	};
+
+	//-----------------------------------------------------------------
+	// Sub-test 1: Default depuddle = false preserves existing behavior
+	//-----------------------------------------------------------------
+	{
+		Param P;
+		Forcing<float> F;
+		Model<T> M, Mg;
+		P.dx = 1.0; P.xo = 0.0; P.yo = 0.0; P.xmax = 64.0; P.ymax = 32.0;
+		P.initlevel = 0; P.minlevel = 0; P.maxlevel = 0;
+		P.zsinit = 0.0; P.zsoffset = 0.0; P.aoibnd = 0; P.GPUDEVICE = gpu;
+		P.endtime = 0.0; P.outputtimestep = 0.0;
+
+		makeBathy(F, -2.0, -2.0, 66.0, 34.0, 1.0);
+		for (int j = 0; j < F.Bathy[0].ny; j++)
+		{
+			for (int i = 0; i < F.Bathy[0].nx; i++)
+			{
+				double x = F.Bathy[0].xo + i * F.Bathy[0].dx;
+				float z = (x < 8.0) ? -2.0f : ((x <= 12.0) ? 2.0f : -1.5f);
+				F.Bathy[0].val[i + j * F.Bathy[0].nx] = z;
+			}
+		}
+		F.bndseg.push_back(readbndlineside("2", "left"));
+
+		checkparamsanity(P, F);
+		InitMesh(P, F, M);
+		InitialConditions(P, F, M);
+
+		bool ok = !P.depuddle;
+		int inlandWet = 0;
+		for (int ibl = 0; ibl < P.nblk; ibl++)
+		{
+			int ib = M.blocks.active[ibl];
+			for (int j = 0; j < P.blkwidth; j++)
+			{
+				for (int i = 0; i < P.blkwidth; i++)
+				{
+					double x, y;
+					cellCoord(P, M.blocks, ib, i, j, x, y);
+					int n = memloc(P, i, j, ib);
+					if (x > 13.0)
+					{
+						if (std::abs(static_cast<double>(M.evolv.h[n]) - 1.5) > tol) ok = false;
+						inlandWet++;
+					}
+				}
+			}
+		}
+		ok = ok && (inlandWet > 0);
+		log(std::string("\t\t[Sub-test 1] Default depuddle=false backward compatibility: ") + (ok ? "PASS" : "FAIL"));
+		allPass = allPass && ok;
+		free(F.Bathy[0].val);
+	}
+
+	//-----------------------------------------------------------------
+	// Sub-test 2: Auto-seeded depuddle from open boundary, corner-block
+	//             wall isolation, infiltration preservation, lake-at-rest
+	//-----------------------------------------------------------------
+	{
+		Param P;
+		Forcing<float> F;
+		Model<T> M, Mg;
+		P.dx = 1.0; P.xo = 0.0; P.yo = 0.0; P.xmax = 64.0; P.ymax = 32.0;
+		P.initlevel = 0; P.minlevel = 0; P.maxlevel = 0;
+		P.zsinit = 0.0; P.zsoffset = 0.0; P.aoibnd = 0; P.GPUDEVICE = gpu;
+		P.depuddle = true;
+		P.infiltration = true; P.il = 0.05; P.cl = 0.0;
+		P.endtime = 1.0; P.outputtimestep = 0.0;
+
+		// Dune sits at x in [8, 12] INSIDE the leftmost corner blocks [0, 16]
+		// so inland depression [13, 64] touches y=0 and y=32 on corner blocks too.
+		makeBathy(F, -2.0, -2.0, 66.0, 34.0, 1.0);
+		for (int j = 0; j < F.Bathy[0].ny; j++)
+		{
+			for (int i = 0; i < F.Bathy[0].nx; i++)
+			{
+				double x = F.Bathy[0].xo + i * F.Bathy[0].dx;
+				float z = (x < 8.0) ? -2.0f : ((x <= 12.0) ? 2.0f : -1.5f);
+				F.Bathy[0].val[i + j * F.Bathy[0].nx] = z;
+			}
+		}
+		F.bndseg.push_back(readbndlineside("2", "left"));
+
+		checkparamsanity(P, F);
+		InitMesh(P, F, M);
+		InitialConditions(P, F, M);
+
+		bool ok = true;
+		int oceanCount = 0, inlandCount = 0;
+		for (int ibl = 0; ibl < P.nblk; ibl++)
+		{
+			int ib = M.blocks.active[ibl];
+			for (int j = 0; j < P.blkwidth; j++)
+			{
+				for (int i = 0; i < P.blkwidth; i++)
+				{
+					double x, y;
+					cellCoord(P, M.blocks, ib, i, j, x, y);
+					int n = memloc(P, i, j, ib);
+					if (x < 7.5)
+					{
+						oceanCount++;
+						if (std::abs(static_cast<double>(M.evolv.h[n]) - 2.0) > tol) ok = false;
+						if (std::abs(static_cast<double>(M.evolv.zs[n]) - 0.0) > tol) ok = false;
+						if (std::abs(static_cast<double>(M.il[n]) - 0.0) > tol) ok = false;
+					}
+					else if (x > 12.5)
+					{
+						inlandCount++;
+						if (static_cast<double>(M.evolv.h[n]) > tol) ok = false;
+						if (static_cast<double>(M.evolv_o.h[n]) > tol) ok = false;
+						if (std::abs(static_cast<double>(M.evolv.zs[n] - M.zb[n])) > tol) ok = false;
+						if (std::abs(static_cast<double>(M.il[n]) - 0.05) > tol) ok = false;
+					}
+				}
+			}
+		}
+
+		// Verify lake-at-rest stability after MainLoop
+		SetupGPU(P, M, F, Mg);
+		MainLoop(P, F, M, Mg);
+		if (P.GPUDEVICE >= 0)
+		{
+			CUDA_CHECK(cudaMemcpy(M.evolv.h, Mg.evolv.h, P.nblkmem * P.blksize * sizeof(T), cudaMemcpyDeviceToHost));
+			CUDA_CHECK(cudaMemcpy(M.evolv.zs, Mg.evolv.zs, P.nblkmem * P.blksize * sizeof(T), cudaMemcpyDeviceToHost));
+			CUDA_CHECK(cudaMemcpy(M.evolv.u, Mg.evolv.u, P.nblkmem * P.blksize * sizeof(T), cudaMemcpyDeviceToHost));
+			CUDA_CHECK(cudaMemcpy(M.evolv.v, Mg.evolv.v, P.nblkmem * P.blksize * sizeof(T), cudaMemcpyDeviceToHost));
+		}
+		for (int ibl = 0; ibl < P.nblk; ibl++)
+		{
+			int ib = M.blocks.active[ibl];
+			for (int j = 0; j < P.blkwidth; j++)
+			{
+				for (int i = 0; i < P.blkwidth; i++)
+				{
+					double x, y;
+					cellCoord(P, M.blocks, ib, i, j, x, y);
+					int n = memloc(P, i, j, ib);
+					if (x < 7.5)
+					{
+						if (std::abs(static_cast<double>(M.evolv.zs[n])) > 1e-3) ok = false;
+						if (std::abs(static_cast<double>(M.evolv.u[n])) > 1e-3 || std::abs(static_cast<double>(M.evolv.v[n])) > 1e-3) ok = false;
+					}
+					else if (x > 12.5)
+					{
+						if (static_cast<double>(M.evolv.h[n]) > tol) ok = false;
+					}
+				}
+			}
+		}
+		ok = ok && (oceanCount > 0) && (inlandCount > 0);
+		log(std::string("\t\t[Sub-test 2] Auto-seeded depuddle + corner isolation + infiltration + lake-at-rest: ") + (ok ? "PASS" : "FAIL"));
+		allPass = allPass && ok;
+		free(F.Bathy[0].val);
+	}
+
+	//-----------------------------------------------------------------
+	// Sub-test 3: Breached barrier preserves connected basin while
+	//             drying second disconnected basin
+	//-----------------------------------------------------------------
+	{
+		Param P;
+		Forcing<float> F;
+		Model<T> M, Mg;
+		P.dx = 1.0; P.xo = 0.0; P.yo = 0.0; P.xmax = 64.0; P.ymax = 32.0;
+		P.initlevel = 0; P.minlevel = 0; P.maxlevel = 0;
+		P.zsinit = 0.0; P.zsoffset = 0.0; P.aoibnd = 0; P.GPUDEVICE = gpu;
+		P.depuddle = true; P.endtime = 0.0; P.outputtimestep = 0.0;
+
+		makeBathy(F, -2.0, -2.0, 66.0, 34.0, 1.0);
+		for (int j = 0; j < F.Bathy[0].ny; j++)
+		{
+			for (int i = 0; i < F.Bathy[0].nx; i++)
+			{
+				double x = F.Bathy[0].xo + i * F.Bathy[0].dx;
+				double y = F.Bathy[0].yo + j * F.Bathy[0].dx;
+				float z = -1.5f;
+				if (x < 8.0) z = -2.0f;
+				else if (x <= 12.0) z = (y >= 14.0 && y <= 18.0) ? -1.0f : 2.0f;
+				else if (x >= 36.0 && x <= 40.0) z = 2.0f;
+				F.Bathy[0].val[i + j * F.Bathy[0].nx] = z;
+			}
+		}
+		F.bndseg.push_back(readbndlineside("2", "left"));
+
+		checkparamsanity(P, F);
+		InitMesh(P, F, M);
+		InitialConditions(P, F, M);
+
+		bool ok = true;
+		int lagoonCount = 0, quarryCount = 0;
+		for (int ibl = 0; ibl < P.nblk; ibl++)
+		{
+			int ib = M.blocks.active[ibl];
+			for (int j = 0; j < P.blkwidth; j++)
+			{
+				for (int i = 0; i < P.blkwidth; i++)
+				{
+					double x, y;
+					cellCoord(P, M.blocks, ib, i, j, x, y);
+					int n = memloc(P, i, j, ib);
+					if (x > 13.0 && x < 35.0)
+					{
+						lagoonCount++;
+						if (std::abs(static_cast<double>(M.evolv.h[n]) - 1.5) > tol) ok = false;
+					}
+					else if (x > 41.0)
+					{
+						quarryCount++;
+						if (static_cast<double>(M.evolv.h[n]) > tol) ok = false;
+						if (std::abs(static_cast<double>(M.evolv.zs[n] - M.zb[n])) > tol) ok = false;
+					}
+				}
+			}
+		}
+		ok = ok && (lagoonCount > 0) && (quarryCount > 0);
+		log(std::string("\t\t[Sub-test 3] Breached barrier connectivity + isolated quarry drying: ") + (ok ? "PASS" : "FAIL"));
+		allPass = allPass && ok;
+		free(F.Bathy[0].val);
+	}
+
+	//-----------------------------------------------------------------
+	// Sub-test 4: Explicit depuddleseed + zsoffset + wall-only/dry-seed
+	//             safe fallback handling
+	//-----------------------------------------------------------------
+	{
+		auto runTwoBasin = [&](bool enableDepuddle, const std::vector<Vertex>& seeds, int& wetA, int& wetB, double& maxZsA) {
+			Param P;
+			Forcing<float> F;
+			Model<T> M;
+			P.dx = 1.0; P.xo = 0.0; P.yo = 0.0; P.xmax = 64.0; P.ymax = 32.0;
+			P.initlevel = 0; P.minlevel = 0; P.maxlevel = 0;
+			P.zsinit = 0.0; P.zsoffset = 0.5; P.aoibnd = 0; P.GPUDEVICE = gpu;
+			P.depuddle = enableDepuddle;
+			P.depuddleseeds = seeds;
+			P.endtime = 0.0; P.outputtimestep = 0.0;
+
+			makeBathy(F, -2.0, -2.0, 66.0, 34.0, 1.0);
+			for (int j = 0; j < F.Bathy[0].ny; j++)
+			{
+				for (int i = 0; i < F.Bathy[0].nx; i++)
+				{
+					double x = F.Bathy[0].xo + i * F.Bathy[0].dx;
+					float z = (x >= 24.0 && x <= 32.0) ? 2.0f : -1.0f;
+					F.Bathy[0].val[i + j * F.Bathy[0].nx] = z;
+				}
+			}
+
+			checkparamsanity(P, F);
+			InitMesh(P, F, M);
+			InitialConditions(P, F, M);
+
+			wetA = 0; wetB = 0; maxZsA = -1e9;
+			for (int ibl = 0; ibl < P.nblk; ibl++)
+			{
+				int ib = M.blocks.active[ibl];
+				for (int j = 0; j < P.blkwidth; j++)
+				{
+					for (int i = 0; i < P.blkwidth; i++)
+					{
+						double x, y;
+						cellCoord(P, M.blocks, ib, i, j, x, y);
+						int n = memloc(P, i, j, ib);
+						if (x < 23.0 && M.evolv.h[n] > T(P.eps))
+						{
+							wetA++;
+							maxZsA = utils::max(maxZsA, static_cast<double>(M.evolv.zs[n]));
+						}
+						if (x > 33.0 && M.evolv.h[n] > T(P.eps))
+						{
+							wetB++;
+						}
+					}
+				}
+			}
+			free(F.Bathy[0].val);
+		};
+
+		// 4a: Valid seed in Basin A + out-of-domain seed
+		int wetA = 0, wetB = 0;
+		double maxZsA = 0.0;
+		std::vector<Vertex> seedsA = { Vertex{10.0, 16.0}, Vertex{999.0, 999.0} };
+		runTwoBasin(true, seedsA, wetA, wetB, maxZsA);
+		bool ok4a = (wetA > 0) && (wetB == 0) && (std::abs(maxZsA - 0.5) < tol);
+
+		// 4b: All walls, depuddle = true, no seeds -> safe skip
+		int wetA_wall = 0, wetB_wall = 0;
+		double zs_wall = 0.0;
+		runTwoBasin(true, std::vector<Vertex>(), wetA_wall, wetB_wall, zs_wall);
+		bool ok4b = (wetA_wall > 0) && (wetB_wall > 0);
+
+		// 4c: Only dry seed on ridge -> safe skip
+		int wetA_dry = 0, wetB_dry = 0;
+		double zs_dry = 0.0;
+		std::vector<Vertex> seedsDry = { Vertex{28.0, 16.0} };
+		runTwoBasin(true, seedsDry, wetA_dry, wetB_dry, zs_dry);
+		bool ok4c = (wetA_dry > 0) && (wetB_dry > 0);
+
+		bool ok = ok4a && ok4b && ok4c;
+		log(std::string("\t\t[Sub-test 4] Explicit depuddleseed + zsoffset + safe fallbacks: ") + (ok ? "PASS" : "FAIL"));
+		allPass = allPass && ok;
+	}
+
+	//-----------------------------------------------------------------
+	// Sub-test 5: Multi-resolution adaptive BUQ mesh (level 0 <-> level 1)
+	//             testing both sealed levee and 4-face coarse/fine channel
+	//-----------------------------------------------------------------
+	{
+		auto runAdaptiveBUQ = [&](bool breachLevee, bool& okOut) {
+			Param P;
+			Forcing<float> F;
+			Model<T> M;
+			P.dx = 1.0; P.xo = 0.0; P.yo = 0.0; P.xmax = 64.0; P.ymax = 64.0;
+			P.initlevel = 0; P.minlevel = 0; P.maxlevel = 1;
+			P.zsinit = 0.0; P.zsoffset = 0.0; P.aoibnd = 0; P.GPUDEVICE = gpu;
+			P.depuddle = true; P.endtime = 0.0; P.outputtimestep = 0.0;
+			P.AdaptCrit = "Targetlevel";
+
+			// Fine resolution bathymetry (0.5 m) to cleanly resolve level-1 features
+			makeBathy(F, -2.0, -2.0, 66.0, 66.0, 0.5);
+			for (int j = 0; j < F.Bathy[0].ny; j++)
+			{
+				for (int i = 0; i < F.Bathy[0].nx; i++)
+				{
+					double x = F.Bathy[0].xo + i * F.Bathy[0].dx;
+					double y = F.Bathy[0].yo + j * F.Bathy[0].dx;
+					float z = -1.5f;
+					if (x < 24.0)
+					{
+						z = -2.0f;
+					}
+					else if (x <= 27.0)
+					{
+						// Narrow coastal levee spanning level-0 (y<16, y>=48) and level-1 (16<=y<48)
+						bool inBreach = breachLevee && (y >= 30.0 && y <= 34.0);
+						z = inBreach ? -1.0f : 2.0f;
+					}
+					else if (breachLevee)
+					{
+						// Enclosed fine-level ring dike inside [32,44]x[18,26] creating an isolated pocket [35,41]x[20.5,23.5]
+						bool inOuter = (x >= 32.0 && x <= 44.0 && y >= 18.0 && y <= 26.0);
+						bool inPocket = (x >= 35.0 && x <= 41.0 && y >= 20.5 && y <= 23.5);
+						if (inOuter && !inPocket)
+						{
+							z = 2.0f;
+						}
+					}
+					F.Bathy[0].val[i + j * F.Bathy[0].nx] = z;
+				}
+			}
+
+			// Targetlevel = 1 in central 2x2 coarse blocks [16,48]x[16,48], surrounded on all 4 sides by level 0
+			StaticForcingP<int> target;
+			target.xo = -2.0; target.yo = -2.0; target.xmax = 66.0; target.ymax = 66.0;
+			target.dx = 1.0; target.dy = 1.0;
+			target.nx = 69; target.ny = 69;
+			AllocateCPU(target.nx, target.ny, target.val);
+			for (int j = 0; j < target.ny; j++)
+			{
+				for (int i = 0; i < target.nx; i++)
+				{
+					double x = target.xo + i * target.dx;
+					double y = target.yo + j * target.dx;
+					target.val[i + j * target.nx] = (x >= 16.0 && x < 48.0 && y >= 16.0 && y < 48.0) ? 1 : 0;
+				}
+			}
+			F.targetadapt.push_back(target);
+			F.bndseg.push_back(readbndlineside("2", "left"));
+
+			checkparamsanity(P, F);
+			InitMesh(P, F, M);
+			InitialConditions(P, F, M);
+			InitialAdaptation(P, F, M);
+
+			bool ok = (P.nblk > 16); // Confirm multi-resolution BUQ refinement happened
+			bool sawLevel0 = false, sawLevel1 = false;
+			int fineOceanWet = 0, coarseInlandChecked = 0, fineInlandChecked = 0, pocketChecked = 0;
+			int coarseTopChecked = 0, coarseBotChecked = 0;
+
+			for (int ibl = 0; ibl < P.nblk; ibl++)
+			{
+				int ib = M.blocks.active[ibl];
+				int lev = M.blocks.level[ib];
+				if (lev == 0) sawLevel0 = true;
+				if (lev == 1) sawLevel1 = true;
+
+				for (int j = 0; j < P.blkwidth; j++)
+				{
+					for (int i = 0; i < P.blkwidth; i++)
+					{
+						double x, y;
+						cellCoord(P, M.blocks, ib, i, j, x, y);
+						int n = memloc(P, i, j, ib);
+						bool isWet = (M.evolv.h[n] > T(P.eps));
+
+						if (x < 23.0)
+						{
+							if (!isWet) ok = false;
+							if (lev == 1) fineOceanWet++;
+						}
+						else if (x > 28.0)
+						{
+							if (!breachLevee)
+							{
+								if (isWet || static_cast<double>(M.evolv.h[n]) > tol) ok = false;
+								if (lev == 0) coarseInlandChecked++;
+								if (lev == 1) fineInlandChecked++;
+							}
+							else
+							{
+								bool inRingZone = (x >= 31.0 && x <= 45.0 && y >= 17.0 && y <= 27.0);
+								bool inPocketCore = (x >= 36.0 && x <= 40.0 && y >= 21.0 && y <= 23.0);
+								if (inPocketCore)
+								{
+									pocketChecked++;
+									if (isWet || static_cast<double>(M.evolv.h[n]) > tol) ok = false;
+								}
+								else if (!inRingZone)
+								{
+									if (!isWet) ok = false;
+									if (lev == 0 && x >= 50.0) coarseInlandChecked++;
+									if (lev == 0 && y >= 50.0) coarseTopChecked++;
+									if (lev == 0 && y <= 14.0) coarseBotChecked++;
+									if (lev == 1) fineInlandChecked++;
+								}
+							}
+						}
+					}
+				}
+			}
+
+			ok = ok && sawLevel0 && sawLevel1 && (fineOceanWet > 0) && (coarseInlandChecked > 0) && (fineInlandChecked > 0);
+			if (breachLevee)
+			{
+				ok = ok && (pocketChecked > 0) && (coarseTopChecked > 0) && (coarseBotChecked > 0);
+			}
+			okOut = ok;
+			free(F.Bathy[0].val);
+			free(F.targetadapt[0].val);
+		};
+
+		bool ok5a = false, ok5b = false;
+		runAdaptiveBUQ(false, ok5a);
+		runAdaptiveBUQ(true, ok5b);
+		bool ok = ok5a && ok5b;
+		log(std::string("\t\t[Sub-test 5] Multi-resolution adaptive BUQ depuddling (sealed & 4-face breached): ") + (ok ? "PASS" : "FAIL"));
+		allPass = allPass && ok;
+	}
+
+	//-----------------------------------------------------------------
+	// Sub-test 6: Parameter parser (aliases, repeatable seeds, invalid)
+	//-----------------------------------------------------------------
+	{
+		Param P;
+		bool ok = !P.depuddle && P.depuddleseeds.empty();
+		P = readparamstr("depuddle = true;", P);
+		ok = ok && P.depuddle;
+		P = readparamstr("depuddling = false;", P);
+		ok = ok && !P.depuddle;
+		P = readparamstr("coldstartdepuddle = yes;", P);
+		ok = ok && P.depuddle;
+		P = readparamstr("depuddle = off;", P);
+		ok = ok && !P.depuddle;
+		P = readparamstr("depuddleseed = 12.5, -34.25;", P);
+		P = readparamstr("wetseed = 100, 200;", P);
+		P = readparamstr("depuddle_seed = bad_only_one;", P);
+		P = readparamstr("depuddleseed = 10abc, 20;", P);
+		P = readparamstr("depuddleseed = nan, 5;", P);
+		ok = ok && P.depuddle && (P.depuddleseeds.size() == 2);
+		if (P.depuddleseeds.size() == 2)
+		{
+			ok = ok && (std::abs(P.depuddleseeds[0].x - 12.5) < 1e-12)
+				&& (std::abs(P.depuddleseeds[0].y - (-34.25)) < 1e-12)
+				&& (std::abs(P.depuddleseeds[1].x - 100.0) < 1e-12)
+				&& (std::abs(P.depuddleseeds[1].y - 200.0) < 1e-12);
+		}
+		log(std::string("\t\t[Sub-test 6] Parameter parsing & validation: ") + (ok ? "PASS" : "FAIL"));
+		allPass = allPass && ok;
+	}
+
+	return allPass;
+}
+template bool TestDepuddling<float>(int gpu);
+template bool TestDepuddling<double>(int gpu);
 
