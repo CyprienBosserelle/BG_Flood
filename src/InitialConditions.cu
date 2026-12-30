@@ -62,7 +62,7 @@ template <class T> void InitialConditions(Param &XParam, Forcing<float> &XForcin
 	
 	log("\nInitial condition:");
 	// First calculate the initial values for Evolving parameters (i.e. zs, h, u and v)
-	initevolv(XParam, XModel.blocks,XForcing, XModel.evolv, XModel.zb);
+	int hotstartsucess = initevolv(XParam, XModel.blocks, XForcing, XModel.evolv, XModel.zb);
 	CopyArrayBUQ(XParam, XModel.blocks, XModel.evolv, XModel.evolv_o);
 
 	// Initialise the topography slope and halo
@@ -79,6 +79,21 @@ template <class T> void InitialConditions(Param &XParam, Forcing<float> &XForcin
 	//Calcbndblks(XParam, XForcing, XModel.blocks);
 	//Findbndblks(XParam, XModel, XForcing);
 	Initbndblks(XParam, XForcing, XModel.blocks);
+
+	//=====================================
+	// Cold-start depuddling
+	if (XParam.depuddle)
+	{
+		if (hotstartsucess == 0)
+		{
+			depuddleColdStart(XParam, XForcing, XModel.blocks, XModel.zb, XModel.evolv);
+			CopyArrayBUQ(XParam, XModel.blocks, XModel.evolv, XModel.evolv_o);
+		}
+		else
+		{
+			log("\tSkipping cold-start depuddling (hotstart active)");
+		}
+	}
 
 
 	//=====================================

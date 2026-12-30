@@ -795,6 +795,52 @@ Param readparamstr(std::string line, Param param)
 	{
 		param.zsoffset = std::stod(parametervalue);
 	}
+
+	paramvec = { "depuddle", "depuddling", "coldstartdepuddle" };
+	parametervalue = findparameter(paramvec, line);
+	if (!parametervalue.empty())
+	{
+		param.depuddle = readparambool(parametervalue, param.depuddle);
+	}
+
+	paramvec = { "depuddleseed", "depuddle_seed", "wetseed" };
+	parametervalue = findparameter(paramvec, line);
+	if (!parametervalue.empty())
+	{
+		std::vector<std::string> coords = split(parametervalue, ',');
+		if (coords.size() == 2)
+		{
+			try
+			{
+				std::string xstr = trim(coords[0], " ");
+				std::string ystr = trim(coords[1], " ");
+				std::size_t xpos = 0, ypos = 0;
+				double sx = std::stod(xstr, &xpos);
+				double sy = std::stod(ystr, &ypos);
+				if (xpos == xstr.size() && ypos == ystr.size() && std::isfinite(sx) && std::isfinite(sy))
+				{
+					Vertex seed;
+					seed.x = sx;
+					seed.y = sy;
+					param.depuddleseeds.push_back(seed);
+					param.depuddle = true;
+				}
+				else
+				{
+					log("WARNING: Ignoring invalid depuddleseed coordinates (expected finite 'x, y'): " + parametervalue);
+				}
+			}
+			catch (const std::exception&)
+			{
+				log("WARNING: Ignoring invalid depuddleseed entry (expected 'depuddleseed = x, y;'): " + parametervalue);
+			}
+		}
+		else
+		{
+			log("WARNING: Ignoring invalid depuddleseed entry (expected 2 comma-separated coordinates 'x, y'): " + parametervalue);
+		}
+	}
+
 	paramvec = { "rainbnd", "rainonbnd" };
 	parametervalue = findparameter(paramvec, line);
 	if (!parametervalue.empty())

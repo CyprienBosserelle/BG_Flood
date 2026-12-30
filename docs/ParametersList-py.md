@@ -79,6 +79,8 @@ BG_flood user interface consists in a text file (`BG_param.txt` by default), ass
 |---|---|---|---|
 |zsinit| zsinit , initzs | nan("")|Init zs for cold start in m. If not specified by user and no bnd file = 1 then sanity check will set it to 0.0|
 |zsoffset|zsoffset| nan("")|Add a water level offset in m to initial conditions and boundaries (0.0 by default)|
+|depuddle| depuddle , depuddling , coldstartdepuddle | false|Remove disconnected initial wet depressions (puddles) on cold/warm start by retaining only wet cells 4-connected across the BUQ mesh to open/forced boundaries or explicit `depuddleseed` locations (skipped on hotstart)|
+|depuddleseed| depuddleseed , depuddle_seed , wetseed | None|Optional repeatable `x, y` seed coordinate for cold-start depuddling (e.g. `depuddleseed = 100.0, 250.0;`). Automatically enables `depuddle` and overrides automatic open-boundary seeding|
 |hotstartfile|hotstartfile|None<br>|Allow to hotstart (or restart) the computation providing a netcdf file containing at least zb, h or zs, u and v<br>|
 |hotstep|hotstep| 0|Step to read if hotstart file has multiple steps (step and not (computation) time)|
 |bndtaper|bndtaper| 0.0|number of second to taper boundary values to smooth transition with initial conditions default is no tapering but 600s is good practice|
